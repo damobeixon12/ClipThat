@@ -1,0 +1,15 @@
+/* Aviso sobre el juego. La ventana es transparente: solo se ve la tarjeta. */
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+body { font: 14px/1.35 -apple-system, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #fff; padding: 10px; box-sizing: border-box; }
+.card { display: flex; align-items: center; gap: 12px; height: 72px; padding: 0 16px 0 12px; box-sizing: border-box; border-radius: 22px; background: rgb(28 28 30 / 0.96); border: 1px solid rgb(255 255 255 / 0.1); }
+.card.in { animation: in .42s cubic-bezier(.2, 1.1, .3, 1), out .3s 3.2s ease-in forwards; }
+img { width: 44px; height: 44px; flex: none; }
+div > div { flex: 1; min-width: 0; display: grid; }
+strong { font-size: 15px; font-weight: 600; }
+span { color: #AEAEB2; font-size: 13px; }
+strong, span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#dot { width: 10px; height: 10px; border-radius: 50%; background: #98989F; flex: none; }
+.ok #dot { background: #30D158; } .save #dot { background: #FF9F0A; } .rec #dot, .error #dot { background: #FF453A; }
+@keyframes in { from { opacity: 0; transform: translateX(40px) scale(.96); } }
+@keyframes out { to { opacity: 0; transform: translateX(30px); } }
+@media (prefers-reduced-motion: reduce) { .card.in { animation: none; } }

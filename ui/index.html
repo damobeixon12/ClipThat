@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ClipThat</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <nav class="rail" aria-label="Secciones">
+    <div class="brand">
+      <img src="icon.svg" alt="">
+      <span>ClipThat</span>
+    </div>
+    <button class="nav" data-page="home" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5" class="fill"/></svg><span>Inicio</span>
+    </button>
+    <button class="nav" data-page="library">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg><span>Biblioteca</span>
+    </button>
+    <button class="nav" data-page="settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg><span>Ajustes</span>
+    </button>
+    <div class="rail-foot" id="railStatus" aria-live="polite"></div>
+  </nav>
+
+  <main>
+    <!-- INICIO -->
+    <section class="page" id="page-home" aria-labelledby="homeTitle">
+      <div id="ffmpegBanner" class="banner" hidden></div>
+      <header class="large-head">
+        <h1 id="homeTitle">ClipThat</h1>
+        <p id="homeSub" class="sub"></p>
+      </header>
+      <div class="home-grid">
+        <div class="stage">
+          <figure class="preview" id="preview">
+            <img id="previewImg" alt="Vista previa del origen seleccionado" hidden>
+            <figcaption id="previewMsg">Cargando vista previa…</figcaption>
+            <span id="livePill" class="pill"></span>
+            <span id="sourceLabel" class="source-chip"></span>
+          </figure>
+          <div class="tape-wrap">
+            <div class="tape" id="tape" aria-hidden="true"></div>
+            <p class="tape-meta" id="tapeMeta"></p>
+          </div>
+          <div class="actions">
+            <button id="btnSave" class="btn primary big"></button>
+            <button id="btnRecord" class="btn rec big"></button>
+            <button id="btnMark" class="btn big" hidden></button>
+            <button id="btnShot" class="btn big square" aria-label="Captura de pantalla"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.3l1.4-2h5.6l1.4 2h1.3A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.2" r="3.4"/></svg></button>
+          </div>
+          <p class="hint action-hint" id="actionHint" hidden></p>
+        </div>
+
+        <aside class="side">
+          <section class="group" aria-label="Grabación en segundo plano">
+            <div class="card list">
+              <div class="cell">
+                <span class="cell-label" id="bufH">Grabación en segundo plano</span>
+                <button id="bufSwitch" class="switch" role="switch" aria-checked="false" aria-labelledby="bufH"><span></span></button>
+              </div>
+              <label class="cell">
+                <span class="cell-label">Guardar los últimos</span>
+                <select id="bufSeconds">
+                  <option value="15">15 s</option><option value="30">30 s</option><option value="60">1 min</option>
+                  <option value="120">2 min</option><option value="300">5 min</option>
+                </select>
+              </label>
+              <label class="cell">
+                <span class="cell-label">Y seguir grabando</span>
+                <select id="postSeconds">
+                  <option value="0">No</option><option value="5">5 s más</option><option value="10">10 s más</option><option value="15">15 s más</option><option value="30">30 s más</option>
+                </select>
+              </label>
+              <div class="cell">
+                <span class="cell-label" id="l-auto_game">Grabar al abrir un juego</span>
+                <button class="switch" role="switch" data-toggle="auto_game" aria-checked="false" aria-labelledby="l-auto_game"><span></span></button>
+              </div>
+            </div>
+            <p class="group-foot" id="gameHint"></p>
+          </section>
+
+          <section class="group" aria-labelledby="srcH">
+            <div class="group-head">
+              <h2 id="srcH">Origen</h2>
+              <button class="icon-btn" id="srcRefresh" aria-label="Actualizar lista de pantallas y ventanas" title="Actualizar lista">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg>
+              </button>
+            </div>
+            <div class="card pad">
+              <div class="seg" role="group" aria-label="Qué capturar" id="srcKind">
+                <button data-kind="monitor">Pantalla</button>
+                <button data-kind="window">Ventana</button>
+                <button data-kind="game">Juego</button>
+              </div>
+              <label class="field"><span class="sr-only" id="srcPickLabel">Elemento a capturar</span><select id="srcPick" aria-labelledby="srcPickLabel"></select></label>
+            </div>
+            <p class="group-foot" id="srcHint"></p>
+          </section>
+
+          <section class="group" aria-labelledby="audH">
+            <div class="group-head"><h2 id="audH">Audio</h2></div>
+            <div class="card list">
+              <div class="cell audio-row" data-src="system_audio">
+                <button class="mute" aria-pressed="false" aria-label="Silenciar sistema y juego"></button>
+                <label for="vol-system_audio">Sistema y juego</label>
+                <output for="vol-system_audio"></output>
+                <input type="range" id="vol-system_audio" min="0" max="200" step="5">
+              </div>
+              <div class="cell audio-row" data-src="mic">
+                <button class="mute" aria-pressed="false" aria-label="Silenciar micrófono"></button>
+                <label for="vol-mic">Micrófono</label>
+                <output for="vol-mic"></output>
+                <input type="range" id="vol-mic" min="0" max="200" step="5">
+              </div>
+              <button class="cell link" id="appsBtn"><span class="cell-label">Aplicaciones que suenan</span><span class="value" id="appsValue"></span></button>
+            </div>
+            <p class="group-foot warn" id="audioWarn" hidden></p>
+          </section>
+        </aside>
+      </div>
+    </section>
+
+    <!-- BIBLIOTECA -->
+    <section class="page" id="page-library" aria-labelledby="libTitle" hidden>
+      <header class="large-head with-tools">
+        <div>
+          <h1 id="libTitle">Biblioteca</h1>
+          <p class="sub" id="libCount"></p>
+        </div>
+        <div class="row">
+          <button class="btn ghost" id="libMerge">Juntar clips</button>
+          <button class="btn ghost" id="libFolder">Abrir carpeta</button>
+          <button class="btn ghost" id="libRefresh">Actualizar</button>
+        </div>
+      </header>
+      <div class="lib-tools" id="libTools">
+        <input type="search" id="libSearch" placeholder="Buscar por nombre o juego" aria-label="Buscar clips">
+        <select id="libGame" aria-label="Filtrar por juego"></select>
+        <div class="seg" role="group" aria-label="Qué mostrar" id="libFilter">
+          <button data-filter="all">Todo</button><button data-filter="fav">Favoritos</button><button data-filter="video">Clips</button><button data-filter="image">Capturas</button>
+        </div>
+      </div>
+      <div id="clipGrid" class="clip-grid"></div>
+      <div id="mergeBar" class="merge-bar" hidden><span id="mergeCount" aria-live="polite"></span><div class="row"><button class="btn ghost" id="mergeCancel">Cancelar</button><button class="btn primary" id="mergeNext">Continuar</button></div></div>
+    </section>
+
+    <!-- AJUSTES -->
+    <section class="page" id="page-settings" aria-labelledby="setTitle" hidden>
+      <header class="large-head"><h1 id="setTitle">Ajustes</h1></header>
+      <div class="settings">
+
+        <section class="group" aria-labelledby="sCap">
+          <div class="group-head"><h2 id="sCap">Teclas rápidas</h2></div>
+          <div class="card list" id="hotkeyList"></div>
+          <p class="group-foot warn" id="hotkeyWarn"></p>
+          <p class="group-foot">Funcionan aunque ClipThat esté en segundo plano o estés dentro del juego. Las marcas solo sirven mientras grabas un clip con «Grabar clip».</p>
+        </section>
+
+        <section class="group" aria-labelledby="sG">
+          <div class="group-head"><h2 id="sG">Juegos</h2><button class="btn ghost small" id="gameAdd">Añadir juego</button></div>
+          <div class="card list" id="gameList"></div>
+          <p class="group-foot">ClipThat reconoce los juegos de Steam, Epic, Riot, Xbox, GOG, EA y Ubisoft, además de Roblox y Minecraft, y los añade aquí al abrirlos. El interruptor decide si ese juego se graba solo. Con ajustes propios, se aplican al abrirlo y se quitan al cerrarlo.</p>
+        </section>
+
+        <section class="group" aria-labelledby="sN">
+          <div class="group-head"><h2 id="sN">Avisos y arranque</h2></div>
+          <div class="card list">
+            <div class="cell">
+              <span class="cell-label" id="l-notify_sound">Sonido al guardar</span>
+              <button class="switch" role="switch" data-toggle="notify_sound" aria-checked="false" aria-labelledby="l-notify_sound"><span></span></button>
+            </div>
+            <div class="cell">
+              <span class="cell-label" id="l-notify_overlay">Aviso en pantalla</span>
+              <button class="switch" role="switch" data-toggle="notify_overlay" aria-checked="false" aria-labelledby="l-notify_overlay"><span></span></button>
+            </div>
+            <div class="cell">
+              <span class="cell-label" id="l-close_to_tray">Seguir en la bandeja al cerrar la ventana</span>
+              <button class="switch" role="switch" data-toggle="close_to_tray" aria-checked="false" aria-labelledby="l-close_to_tray"><span></span></button>
+            </div>
+            <div class="cell">
+              <span class="cell-label" id="l-start_with_windows">Abrir al iniciar Windows</span>
+              <button class="switch" role="switch" data-toggle="start_with_windows" aria-checked="false" aria-labelledby="l-start_with_windows"><span></span></button>
+            </div>
+          </div>
+          <p class="group-foot">El aviso no sale en tus clips y no te quita el foco del juego. Windows no deja ponerlo encima de un juego en pantalla completa exclusiva: ahí te avisa el sonido. Al iniciar con Windows, ClipThat se abre directamente en la bandeja.</p>
+        </section>
+
+        <section class="group" aria-labelledby="sQ">
+          <div class="group-head"><h2 id="sQ">Calidad y tamaño</h2></div>
+          <div class="card list" role="radiogroup" aria-labelledby="sQ" id="profiles">
+            <button class="cell choice" role="radio" data-profile="best"><span><strong>Mejor calidad</strong><small>Resolución nativa, 60 FPS, poca compresión.</small></span><svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+            <button class="cell choice" role="radio" data-profile="balanced"><span><strong>Equilibrado</strong><small>1080p a 60 FPS. Buena imagen y tamaño razonable.</small></span><svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+            <button class="cell choice" role="radio" data-profile="discord"><span><strong>Más pequeño para Discord</strong><small>720p a 30 FPS, ajustado a tu límite de Discord.</small></span><svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+            <button class="cell choice" role="radio" data-profile="custom"><span><strong>Personalizado</strong><small>Lo que elijas abajo.</small></span><svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+          </div>
+          <div class="card list">
+            <label class="cell"><span class="cell-label">Resolución</span>
+              <select data-key="resolution"><option value="0">Nativa</option><option value="1440">1440p</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option></select></label>
+            <label class="cell"><span class="cell-label">FPS</span>
+              <select data-key="fps"><option value="30">30</option><option value="60">60</option><option value="120">120</option></select></label>
+            <label class="cell"><span class="cell-label">Formato</span>
+              <select data-key="format"><option value="mp4_h264">MP4 (H.264), el más compatible</option><option value="mp4_hevc">MP4 (H.265), más pequeño</option><option value="webm_vp9">WebM (VP9)</option></select></label>
+            <label class="cell"><span class="cell-label">Calidad</span>
+              <select data-key="quality"><option value="high">Alta</option><option value="medium">Media</option><option value="low">Baja (archivo más pequeño)</option></select></label>
+            <label class="cell"><span class="cell-label">Tamaño máximo por clip (MB)</span>
+              <input type="number" min="0" step="1" data-key="target_mb" placeholder="0"></label>
+          </div>
+          <p class="group-foot">La resolución y los FPS se aplican a la captura. Al guardar, el clip se comprime con el formato y la calidad elegidos. Con un tamaño máximo (0 = sin límite), ClipThat baja resolución o FPS cuando hace falta y te lo indica.</p>
+        </section>
+
+        <section class="group" aria-labelledby="sA">
+          <div class="group-head"><h2 id="sA">Dispositivos de audio</h2></div>
+          <div class="card list">
+            <label class="cell"><span class="cell-label">Sonido del sistema</span><select id="devOut"></select></label>
+            <label class="cell"><span class="cell-label">Micrófono</span><select id="devIn"></select></label>
+            <div class="cell">
+              <span class="cell-label" id="l-separate_tracks">Guardar juego y micrófono por separado</span>
+              <button class="switch" role="switch" data-toggle="separate_tracks" aria-checked="false" aria-labelledby="l-separate_tracks"><span></span></button>
+            </div>
+          </div>
+          <p class="group-foot">Al guardarlos por separado, luego puedes bajar o quitar tu voz en el editor. Los reproductores siguen oyendo la mezcla normal.</p>
+        </section>
+
+        <section class="group" aria-labelledby="sF">
+          <div class="group-head"><h2 id="sF">Carpeta de clips</h2></div>
+          <div class="card list">
+            <div class="cell wrap">
+              <code id="outDir" class="path"></code>
+              <div class="row"><button class="btn ghost small" id="outPick">Cambiar</button><button class="btn ghost small" id="outOpen">Abrir</button></div>
+            </div>
+            <label class="cell"><span class="cell-label">Espacio máximo (GB)</span><input type="number" min="0" step="1" id="maxGb" placeholder="0"></label>
+          </div>
+          <p class="group-foot">Al pasar del límite (0 = sin límite), los clips más antiguos van a la papelera de reciclaje. Nunca se tocan los favoritos, las capturas ni los vídeos que no hizo ClipThat. El espacio se libera del todo cuando vacías la papelera.</p>
+        </section>
+
+        <section class="group" aria-labelledby="sS">
+          <div class="group-head"><h2 id="sS">Compartir</h2></div>
+          <div class="card list">
+            <label class="cell"><span class="cell-label">Límite de archivo en Discord (MB)</span>
+              <input type="number" min="1" step="1" id="discordLimit"></label>
+            <div class="cell">
+              <span class="cell-label" id="autoShareLabel">Compartir automáticamente al guardar</span>
+              <button id="autoShare" class="switch" role="switch" aria-checked="false" aria-labelledby="autoShareLabel"><span></span></button>
+            </div>
+          </div>
+          <p class="group-foot">Discord permite 10 MB sin Nitro, 50 MB con Nitro Basic y 500 MB con Nitro. Si el clip cabe, se copia al portapapeles para pegarlo con Ctrl+V. Si no cabe, se sube al proveedor de abajo y se copia el enlace.</p>
+        </section>
+
+        <section class="group" aria-labelledby="sCh">
+          <div class="group-head"><h2 id="sCh">Canales de Discord</h2><button class="btn ghost small" id="hookAdd">Añadir canal</button></div>
+          <div class="card list" id="hookList"></div>
+          <p class="group-foot">Envía clips a un canal de tu servidor con un clic, desde «Compartir en Discord». Necesitas permiso para gestionar webhooks en ese canal. La dirección se guarda en el Administrador de credenciales de Windows.</p>
+        </section>
+
+        <section class="group" aria-labelledby="sUp">
+          <div class="group-head"><h2 id="sUp">Proveedor de subida</h2></div>
+          <div class="card list" role="radiogroup" aria-labelledby="sUp">
+            <button class="cell choice" role="radio" data-preset="catbox"><span><strong>Catbox</strong><small>Permanente, hasta 200 MB.</small></span><svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+            <button class="cell choice" role="radio" data-preset="litterbox"><span><strong>Litterbox</strong><small>Se borra a las 72 h, hasta 1 GB.</small></span><svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+          </div>
+          <p class="group-foot">Ambos son gratis y no piden cuenta. Lo que subas es público para cualquiera que tenga el enlace. Solo se muestra un enlace si el proveedor lo devolvió.</p>
+
+          <div class="group-head"><h3>Proveedor personalizado</h3></div>
+          <div class="card list" id="uploaderForm">
+            <label class="cell"><span class="cell-label">Nombre que verás</span><input data-up="name" placeholder="Mi servidor"></label>
+            <label class="cell"><span class="cell-label">Dirección de subida</span><input data-up="endpoint" placeholder="https://"></label>
+            <label class="cell"><span class="cell-label">Campo del archivo</span><input data-up="file_field" placeholder="file"></label>
+            <label class="cell"><span class="cell-label">Campo del enlace en el JSON</span><input data-up="url_json_path" placeholder="vacío = texto plano"></label>
+            <label class="cell"><span class="cell-label">Campos extra</span><input data-up="extra_fields" placeholder="clave=valor&amp;otra=valor"></label>
+            <label class="cell"><span class="cell-label">Cabecera de autenticación</span><input data-up="auth_header" placeholder="vacío = sin token"></label>
+            <div class="cell">
+              <label class="cell-label" for="tokenInput">Token</label>
+              <div class="row token-row"><input type="password" id="tokenInput" autocomplete="off" placeholder="Opcional"><button class="btn ghost small" id="tokenSave">Guardar token</button></div>
+            </div>
+          </div>
+          <p class="group-foot" id="tokenState"></p>
+          <div class="row group-actions"><button class="btn tinted" id="uploaderSave">Guardar proveedor</button></div>
+        </section>
+
+        <section class="group" aria-labelledby="sSys">
+          <div class="group-head"><h2 id="sSys">Sistema</h2></div>
+          <div class="card pad"><div id="ffStatus" class="ff-status"></div></div>
+          <div class="card list">
+            <label class="cell"><span class="cell-label">Ruta de ffmpeg.exe</span><input id="ffPath" placeholder="vacío = buscar automáticamente"></label>
+          </div>
+          <div class="row group-actions"><button class="btn ghost" id="ffPick">Elegir…</button><button class="btn ghost" id="ffCheck">Volver a comprobar</button></div>
+        </section>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="jobs" class="jobs" aria-live="polite"></div>
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+<dialog id="dlg"></dialog>
+<script src="app.js"></script>
+<script src="editor.js"></script>
+</body>
+</html>

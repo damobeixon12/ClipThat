@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Permisos de la ventana principal y del aviso",
+  "windows": ["main", "overlay"],
+  "permissions": ["core:default"]
+}

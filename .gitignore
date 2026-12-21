@@ -1,0 +1,6 @@
+node_modules/
+target/
+src-tauri/gen/
+# El ejecutable se publica en Releases
+/ClipThat/
+*.lnk
