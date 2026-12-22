@@ -1,5 +1,6 @@
 //! Editor: recorte, cámara lenta, zoom, formato vertical, volumen por pista y montaje de varios clips.
 //! Cada operación crea un archivo nuevo; el original no se toca.
+use crate::t;
 use crate::encode::{encode, OutputSpec, Saved};
 use crate::ffmpeg::{Ffmpeg, Probe};
 use serde::Deserialize;
@@ -54,7 +55,7 @@ impl Edit {
         self.start = fin(self.start, 0.0).clamp(0.0, duration);
         self.end = fin(self.end, duration).clamp(0.0, duration);
         if self.end - self.start < 0.2 {
-            return Err("El trozo elegido es demasiado corto.".into());
+            return Err(t!("El trozo elegido es demasiado corto.", "The chosen part is too short."));
         }
         self.center = fin(self.center, 0.5).clamp(0.0, 1.0);
         self.game_volume = fin(self.game_volume, 1.0).clamp(0.0, 2.0);
@@ -153,15 +154,15 @@ const FADE: f64 = 0.5;
 /// Une varios clips en orden. `transition`: una de `TRANSITIONS`.
 pub fn merge(ff: &Ffmpeg, inputs: &[PathBuf], transition: &str, spec: &OutputSpec, stem: &Path, progress: &mut dyn FnMut(f64)) -> Result<Saved, String> {
     if inputs.len() < 2 {
-        return Err("Elige al menos dos clips.".into());
+        return Err(t!("Elige al menos dos clips.", "Choose at least two clips."));
     }
     if !TRANSITIONS.contains(&transition) {
-        return Err("Transición desconocida.".into());
+        return Err(t!("Transición desconocida.", "Unknown transition."));
     }
     let src = inputs.iter().map(|p| ff.probe(p)).collect::<Result<Vec<_>, _>>()?;
     let fade = if transition == "none" { 0.0 } else { FADE };
     if let Some(i) = src.iter().position(|p| p.duration < fade * 2.0 + 0.2) {
-        return Err(format!("«{}» es demasiado corto para la transición.", inputs[i].file_stem().unwrap_or_default().to_string_lossy()));
+        return Err(t!("«{}» es demasiado corto para la transición.", "\"{}\" is too short for the transition.", inputs[i].file_stem().unwrap_or_default().to_string_lossy()));
     }
     // El primer clip decide si el montaje es horizontal o vertical.
     let vertical = src[0].height > src[0].width;
@@ -205,7 +206,7 @@ fn merge_graph(src: &[Probe], transition: &str, fade: f64, w: u32, h: u32, fps: 
 pub fn frame(ff: &Ffmpeg, input: &Path, at: f64, out: &Path) -> Result<(), String> {
     let at = if at.is_finite() { at.max(0.0) } else { 0.0 };
     ff.run(&["-hide_banner", "-loglevel", "error", "-y", "-ss", &format!("{at:.3}"), "-i", &input.to_string_lossy(), "-frames:v", "1", "-update", "1", &out.to_string_lossy()].map(String::from))?;
-    if out.exists() { Ok(()) } else { Err("No hay imagen en ese punto del clip.".into()) }
+    if out.exists() { Ok(()) } else { Err(t!("No hay imagen en ese punto del clip.", "There's no picture at that point of the clip.")) }
 }
 
 #[cfg(test)]
@@ -277,6 +278,26 @@ mod tests {
 
         let r = export(&ff, &b, Edit { start: 0.0, end: 2.0, slow: None, zoom: None, vertical: false, ..e }, &spec, &dir.join("mudo"), &mut |_| {}).unwrap();
         near(ff.probe(&r.path).unwrap().duration, 2.0);
+
+        // Captura reiniciada a mitad: mismo tamaño se une sin tocar; si cambió, se rehace.
+        for (other, name) in [(make("a2.mp4", "640x360", 3, 3), "igual"), (make("c.mp4", "320x240", 3, 3), "distinto")] {
+            let ts: Vec<Vec<PathBuf>> = [&a, &other].iter().enumerate().map(|(i, src)| {
+                let out = dir.join(format!("it's {name}{i}.ts"));
+                ff.run(&["-y", "-loglevel", "error", "-i", &src.to_string_lossy(), "-map", "0", "-c", "copy", &out.to_string_lossy()].map(String::from)).unwrap();
+                vec![out]
+            }).collect();
+            let tmp = dir.join(name);
+            std::fs::create_dir_all(&tmp).unwrap();
+            let raw = crate::encode::join(&ff, &ts, &tmp).unwrap();
+            let r = crate::encode::remux(&ff, &raw, true, &dir.join(format!("copia {name}")), &mut |_| {}).unwrap();
+            near(r.duration, 8.9);
+            // Un solo arranque se lee directamente, con su audio en tres pistas.
+            let one = crate::encode::join(&ff, &ts[..1], &tmp).unwrap();
+            assert!(one.to_string_lossy().starts_with("concatf:"));
+            let r = crate::encode::remux(&ff, &one, true, &dir.join(format!("solo {name}")), &mut |_| {}).unwrap();
+            near(r.duration, 5.9);
+            assert_eq!(ff.probe(&r.path).unwrap().audio, 3);
+        }
 
         for (t, want) in [("none", 16.0), ("fade", 15.0), ("fadeblack", 15.0)] {
             let r = merge(&ff, &[a.clone(), b.clone(), a.clone()], t, &spec, &dir.join(t), &mut |_| {}).unwrap();

@@ -1,15 +1,16 @@
 //! Orígenes de vídeo: monitores (DXGI), ventanas (Win32) y "juego" (monitor de la ventana del juego).
 use crate::ffmpeg::Ffmpeg;
 use crate::settings::Source;
+use crate::t;
 use serde::Serialize;
 use std::path::Path;
 use windows::core::{BOOL, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetWindowLongW, GetWindowTextW, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+    EnumWindows, FindWindowW, GetClientRect, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
 };
 
 #[derive(Serialize, Clone, Debug)]
@@ -51,7 +52,7 @@ pub fn monitors() -> Vec<Monitor> {
                         list.push(Monitor {
                             index,
                             dda_index: (a == 0).then_some(o),
-                            name: format!("Pantalla {} ({})", index + 1, dev.trim_start_matches("\\\\.\\")),
+                            name: t!("Pantalla {} ({})", "Display {} ({})", index + 1, dev.trim_start_matches("\\\\.\\")),
                             x: r.left,
                             y: r.top,
                             width: r.right - r.left,
@@ -106,9 +107,69 @@ fn find_window(title: &str) -> Option<HWND> {
     unsafe { FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())).ok() }
 }
 
+/// La ventana de un origen: la que detectó ClipThat o la que tiene el título elegido.
+fn window_for(src: &Source) -> Option<HWND> {
+    let known = HWND(src.hwnd as *mut _);
+    if src.hwnd != 0 && window_exists(src.hwnd) { Some(known) } else { find_window(&src.window_title) }
+}
+
+pub fn window_exists(hwnd: isize) -> bool {
+    unsafe { IsWindow(Some(HWND(hwnd as *mut _))) }.as_bool()
+}
+
+/// Tamaño de la imagen de una ventana. `None` si está minimizada o ya no existe.
+pub fn window_size(hwnd: isize) -> Option<(i32, i32)> {
+    let h = HWND(hwnd as *mut _);
+    let mut r = RECT::default();
+    unsafe {
+        if IsIconic(h).as_bool() || GetClientRect(h, &mut r).is_err() {
+            return None;
+        }
+    }
+    (r.right > 0 && r.bottom > 0).then_some((r.right, r.bottom))
+}
+
+/// La ventana visible más grande de un proceso (la del juego, no la de carga).
+pub fn main_window(pid: u32) -> Option<isize> {
+    struct Best {
+        pid: u32,
+        hwnd: isize,
+        area: i64,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let b = &mut *(lparam.0 as *mut Best);
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == b.pid && IsWindowVisible(hwnd).as_bool() {
+            if let Some((w, h)) = window_size(hwnd.0 as isize) {
+                let area = w as i64 * h as i64;
+                if area > b.area {
+                    (b.hwnd, b.area) = (hwnd.0 as isize, area);
+                }
+            }
+        }
+        true.into()
+    }
+    let mut b = Best { pid, hwnd: 0, area: 0 };
+    let _ = unsafe { EnumWindows(Some(cb), LPARAM(&mut b as *mut _ as isize)) };
+    (b.hwnd != 0).then_some(b.hwnd)
+}
+
+/// Otra ventana del mismo proceso que deba grabarse en lugar de `current`: porque esta se cerró (era la de carga)
+/// o porque ha aparecido una claramente mayor.
+pub fn better_window(pid: u32, current: isize) -> Option<isize> {
+    let best = main_window(pid).filter(|h| *h != current)?;
+    if !window_exists(current) {
+        return Some(best);
+    }
+    let area = |h: isize| window_size(h).map(|(w, h)| w as i64 * h as i64);
+    // Sin tamaño = minimizada: sigue siendo la suya.
+    (area(best)? > area(current)? * 3 / 2).then_some(best)
+}
+
 /// Pantalla en la que está (o estará) lo que se graba.
 pub fn monitor_for(src: &Source) -> u32 {
-    if src.kind == "monitor" { src.monitor } else { find_window(&src.window_title).and_then(monitor_of).unwrap_or(0) }
+    if src.kind == "monitor" { src.monitor } else { window_for(src).and_then(monitor_of).unwrap_or(0) }
 }
 
 /// Entrada de vídeo resuelta para FFmpeg.
@@ -117,6 +178,8 @@ pub enum VideoInput {
     Dda(u32),
     Gdi { x: i32, y: i32, w: i32, h: i32 },
     Window(String),
+    /// Windows Graphics Capture: solo esa ventana, por GPU, aunque haya otras encima.
+    Wgc(isize),
 }
 
 /// Traduce el origen elegido a una entrada concreta, con un error legible si no es posible.
@@ -129,33 +192,39 @@ pub fn resolve(src: &Source, ff: &Ffmpeg) -> Result<(VideoInput, String), String
     match src.kind.as_str() {
         "window" => {
             if src.window_title.is_empty() {
-                return Err("Elige una ventana en Inicio › Origen.".into());
+                return Err(t!("Elige una ventana en Inicio › Origen.", "Choose a window in Home › Source."));
             }
-            let hwnd = find_window(&src.window_title)
-                .ok_or_else(|| format!("La ventana «{}» ya no está abierta.", src.window_title))?;
+            let hwnd = window_for(src).ok_or_else(|| t!("La ventana «{}» ya no está abierta.", "The \"{}\" window is no longer open.", src.window_title))?;
             if unsafe { IsIconic(hwnd) }.as_bool() {
-                return Err("La ventana está minimizada; restáurala para poder capturarla.".into());
+                return Err(t!("La ventana está minimizada; restáurala para poder capturarla.", "The window is minimized; restore it so it can be captured."));
             }
-            Ok((VideoInput::Window(src.window_title.clone()), src.window_title.clone()))
+            let input = if ff.has_gfxcapture { VideoInput::Wgc(hwnd.0 as isize) } else { VideoInput::Window(src.window_title.clone()) };
+            Ok((input, src.window_title.clone()))
         }
         "game" => {
-            if src.window_title.is_empty() {
-                return Err("Elige la ventana del juego en Inicio › Origen.".into());
+            if src.window_title.is_empty() && src.hwnd == 0 {
+                return Err(t!("Elige la ventana del juego en Inicio › Origen.", "Choose the game window in Home › Source."));
             }
-            let hwnd = find_window(&src.window_title)
-                .ok_or_else(|| format!("El juego «{}» no está abierto. Ábrelo y vuelve a activar la grabación.", src.window_title))?;
+            let hwnd = window_for(src)
+                .ok_or_else(|| t!("El juego «{}» no está abierto. Se grabará en cuanto lo abras.", "\"{}\" isn't open. It will be recorded as soon as you open it.", src.window_title))?;
+            if ff.has_gfxcapture && !src.whole_screen {
+                if unsafe { IsIconic(hwnd) }.as_bool() {
+                    return Err(t!("El juego está minimizado. Se grabará en cuanto vuelvas a él.", "The game is minimized. It will be recorded as soon as you go back to it."));
+                }
+                return Ok((VideoInput::Wgc(hwnd.0 as isize), src.window_title.clone()));
+            }
             let hm = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize;
             let m = mons
                 .iter()
                 .find(|m| m.hmonitor == hm)
-                .ok_or("No se pudo averiguar en qué pantalla está el juego.")?;
+                .ok_or_else(|| t!("No se pudo averiguar en qué pantalla está el juego.", "Couldn't tell which display the game is on."))?;
             Ok((monitor_input(m), format!("{} en {}", src.window_title, m.name)))
         }
         _ => {
             let m = mons
                 .get(src.monitor as usize)
                 .or(mons.first())
-                .ok_or("Windows no informa de ninguna pantalla conectada.")?;
+                .ok_or_else(|| t!("Windows no informa de ninguna pantalla conectada.", "Windows doesn't report any connected display."))?;
             Ok((monitor_input(m), m.name.clone()))
         }
     }
@@ -176,10 +245,15 @@ pub fn input_args(input: &VideoInput, fps: u32) -> Vec<String> {
             "-f", "gdigrab", "-framerate", &fps.to_string(), "-draw_mouse", "1",
             "-i", &format!("title={t}"),
         ]),
+        // Si la ventana cambia de tamaño se encaja en el inicial, sin cortar nada.
+        VideoInput::Wgc(h) => s(&[
+            "-f", "lavfi", "-i",
+            &format!("gfxcapture=hwnd={h}:max_framerate={fps}:resize_mode=scale_aspect,hwdownload,format=bgra"),
+        ]),
     }
 }
 
-/// Captura un fotograma del origen como JPEG. Usa GDI siempre: es instantáneo y no exige cambios en pantalla.
+/// Captura un fotograma del origen como JPEG. Las pantallas, con GDI: es instantáneo y no exige cambios.
 pub fn preview(src: &Source, ff: &Ffmpeg, out: &Path) -> Result<(), String> {
     let (input, _) = resolve(src, ff)?;
     let input = match input {
@@ -187,7 +261,7 @@ pub fn preview(src: &Source, ff: &Ffmpeg, out: &Path) -> Result<(), String> {
             let m = monitors();
             let m = match src.kind.as_str() {
                 "game" => return preview(&Source { kind: "window".into(), ..src.clone() }, ff, out),
-                _ => m.get(src.monitor as usize).or(m.first()).cloned().ok_or("Sin pantallas")?,
+                _ => m.get(src.monitor as usize).or(m.first()).cloned().ok_or_else(|| t!("Sin pantallas", "No displays"))?,
             };
             VideoInput::Gdi { x: m.x, y: m.y, w: m.width, h: m.height }
         }
@@ -197,7 +271,7 @@ pub fn preview(src: &Source, ff: &Ffmpeg, out: &Path) -> Result<(), String> {
     args.extend(input_args(&input, 5));
     args.extend(["-frames:v", "1", "-vf", "scale=960:-2", "-q:v", "4"].map(String::from));
     args.push(out.to_string_lossy().into_owned());
-    ff.run(&args).map_err(|e| format!("No se pudo obtener la vista previa. {e}"))
+    ff.run(&args).map_err(|e| t!("No se pudo obtener la vista previa. {e}", "Couldn't get the preview. {e}"))
 }
 
 /// Captura de pantalla a resolución nativa en PNG. Prueba primero la GPU (ve los juegos a pantalla completa) y luego GDI.
@@ -213,10 +287,10 @@ pub fn screenshot(src: &Source, ff: &Ffmpeg, out: &Path) -> Result<(), String> {
     let first = shot(&input);
     match (first, input) {
         (Err(_), VideoInput::Dda(i)) => {
-            let m = monitors().into_iter().find(|m| m.dda_index == Some(i)).ok_or("Sin pantallas")?;
+            let m = monitors().into_iter().find(|m| m.dda_index == Some(i)).ok_or_else(|| t!("Sin pantallas", "No displays"))?;
             shot(&VideoInput::Gdi { x: m.x, y: m.y, w: m.width, h: m.height })
         }
         (r, _) => r,
     }
-    .map_err(|e| format!("No se pudo hacer la captura. {e}"))
+    .map_err(|e| t!("No se pudo hacer la captura. {e}", "Couldn't take the screenshot. {e}"))
 }

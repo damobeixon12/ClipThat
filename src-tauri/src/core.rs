@@ -7,7 +7,7 @@ use crate::ffmpeg::Ffmpeg;
 use crate::library::{self, Meta, MetaStore};
 use crate::notify::{self, Sound};
 use crate::settings::{Game, Settings, Source};
-use crate::{games, upload};
+use crate::{games, t, upload};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -46,6 +46,8 @@ pub struct AppState {
     pub meta: MetaStore,
     /// Teclas que Windows no dejó registrar.
     pub hotkey_errors: Mutex<Vec<String>>,
+    /// Lo que hay que contar al abrir la ventana por primera vez.
+    pub startup_notes: Mutex<Vec<String>>,
 }
 
 impl AppState {
@@ -61,12 +63,15 @@ impl AppState {
     /// Ajustes que mandan ahora: los generales o los del juego abierto.
     pub fn effective(&self) -> Settings {
         let s = self.settings();
-        let game = self.game.lock().unwrap().clone();
-        let Some(g) = game else { return s };
-        let mut e = s.for_game(&g.exe);
-        if let Some(src) = g.source {
-            e.source = src;
-        }
+        let whole_screen = !s.game_window_only;
+        let mut e = match self.game.lock().unwrap().as_ref() {
+            Some(g) => {
+                let e = s.for_game(&g.exe);
+                Settings { source: g.source.clone().unwrap_or(e.source), ..e }
+            }
+            None => s,
+        };
+        e.source.whole_screen = whole_screen;
         e
     }
     pub fn game_name(&self) -> String {
@@ -105,7 +110,7 @@ impl AppState {
             "label": r.label(),
             "uptime": r.uptime(),
             "buffer_seconds": s.buffer_seconds,
-            "recording": r.manual.map(|(_, t)| t.elapsed().as_secs_f64()),
+            "recording": r.manual_secs(),
             "markers": r.markers.len(),
             "error": r.error,
             "warnings": r.warnings(),
@@ -157,11 +162,11 @@ pub fn spawn_job(app: &AppHandle, title: &str, work: impl FnOnce(&mut dyn FnMut(
         let ev = match work(&mut progress) {
             Ok(saved) => {
                 let (d, mb) = (saved.duration.round() as u64, saved.size as f64 / encode::MIB);
-                tell(&app, "ok", "Clip guardado", &format!("{}:{:02}, {mb:.1} MB", d / 60, d % 60).replace('.', ","), Sound::None);
+                tell(&app, "ok", &t!("Clip guardado", "Clip saved"), &t!("{}:{:02}, {} MB", "{}:{:02}, {} MB", d / 60, d % 60, crate::i18n::decimal(mb)), Sound::None);
                 json!({ "id": id, "title": title, "state": "done", "progress": 1.0, "clip": saved })
             }
             Err(e) => {
-                tell(&app, "error", "No se pudo guardar", &e, Sound::Error);
+                tell(&app, "error", &t!("No se pudo guardar", "Couldn't save"), &e, Sound::Error);
                 json!({ "id": id, "title": title, "state": "error", "message": e })
             }
         };
@@ -180,23 +185,42 @@ struct Info {
 }
 
 /// Codifica segmentos ya copiados a `tmp`, los guarda en la biblioteca y hace lo que toca después.
-fn finish_clip(app: &AppHandle, segs: Vec<PathBuf>, tmp: PathBuf, keep_last: Option<f64>, info: Info, progress: &mut dyn FnMut(f64)) -> Res<Saved> {
+fn finish_clip(app: &AppHandle, segs: Vec<Vec<PathBuf>>, tmp: PathBuf, keep_last: Option<f64>, info: Info, progress: &mut dyn FnMut(f64)) -> Res<Saved> {
     let st = app.state::<AppState>();
     let ff = st.ff()?;
     let s = st.effective();
     let out_dir = PathBuf::from(&s.output_dir);
-    std::fs::create_dir_all(&out_dir).map_err(|e| format!("No se pudo crear la carpeta de clips: {e}"))?;
-    let raw = tmp.join("raw.mkv");
-    let result = encode::concat(&ff, &segs, &raw).and_then(|_| {
+    std::fs::create_dir_all(&out_dir).map_err(|e| t!("No se pudo crear la carpeta de clips: {e}", "Couldn't create the clips folder: {e}"))?;
+    let mut save = || {
+        let size: u64 = segs.iter().flatten().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
+        if s.instant_save() && library::free_space(&out_dir).is_some_and(|free| free < size + size / 10) {
+            return Err(t!("No queda espacio para el clip en la carpeta de clips.", "There isn't enough space for the clip in the clips folder."));
+        }
+        let raw = encode::join(&ff, &segs, &tmp)?;
         let stem = library::unique_stem(&out_dir, &library::timestamp_name(), encode::extension(&s.format));
-        encode::compress(&ff, &raw, keep_last, s.separate_tracks, &OutputSpec::from(&s), &stem, progress)
-    });
+        if s.instant_save() {
+            encode::remux(&ff, &raw, s.separate_tracks, &stem, progress)
+        } else {
+            encode::compress(&ff, &raw, keep_last, s.separate_tracks, &OutputSpec::from(&s), &stem, progress)
+        }
+    };
+    let mut saved = match save() {
+        Ok(saved) => saved,
+        Err(e) => {
+            // Lo grabado no se tira: queda en una carpeta que la app no limpia.
+            let kept = st.cache.join("rescued").join(library::timestamp_name());
+            let moved = std::fs::create_dir_all(st.cache.join("rescued")).and_then(|_| std::fs::rename(&tmp, &kept)).is_ok();
+            let at = if moved { kept } else { tmp };
+            return Err(t!("{e} Lo grabado sigue en {}", "{e} The recording is still in {}", at.display()));
+        }
+    };
     let _ = std::fs::remove_dir_all(&tmp);
-    let saved = result?;
     // El clip empieza en un segmento completo, algo antes del clic: las marcas se miden desde el final.
     let shift = (saved.duration - info.elapsed).max(0.0);
     let markers = info.markers.iter().map(|m| (m + shift).min(saved.duration)).collect();
-    st.meta.set(&saved.path, Meta { favorite: false, game: info.game, markers })?;
+    if let Err(e) = st.meta.set(&saved.path, Meta { favorite: false, game: info.game, markers }) {
+        saved.notes.push(e); // el clip ya está guardado
+    }
     auto_share(app.clone(), &saved);
     cleanup(app, &saved.path);
     Ok(saved)
@@ -214,8 +238,8 @@ fn cleanup(app: &AppHandle, keep: &Path) {
     let old = library::excess(&clips, s.max_gb, Some(keep), &st.meta);
     let n = old.iter().filter(|p| library::delete(&dir, p).is_ok()).count();
     if n > 0 {
-        let what = if n == 1 { "clip antiguo enviado" } else { "clips antiguos enviados" };
-        notice(app, "info", &format!("Límite de {} GB alcanzado: {n} {what} a la papelera.", s.max_gb));
+        let what = if n == 1 { &t!("clip antiguo enviado", "old clip moved") } else { &t!("clips antiguos enviados", "old clips moved") };
+        notice(app, "info", &t!("Límite de {} GB alcanzado: {n} {what} a la papelera.", "{} GB limit reached: {n} {what} to the Recycle Bin.", s.max_gb));
         let _ = app.emit("library", ());
     }
 }
@@ -231,22 +255,22 @@ fn auto_share(app: AppHandle, saved: &Saved) {
     std::thread::spawn(move || {
         if fits {
             match upload::copy_file(&path) {
-                Ok(()) => notice(&app, "success", "Clip copiado al portapapeles: pégalo con Ctrl+V en Discord."),
+                Ok(()) => notice(&app, "success", &t!("Clip copiado al portapapeles: pégalo con Ctrl+V en Discord.", "Clip copied to the clipboard: paste it into Discord with Ctrl+V.")),
                 Err(e) => notice(&app, "error", &e),
             }
         } else if s.uploader.is_configured() {
-            let name = if s.uploader.name.is_empty() { "tu proveedor".to_string() } else { s.uploader.name.clone() };
-            notice(&app, "info", &format!("El clip supera {} MB: subiéndolo a {name}…", s.discord_limit_mb));
+            let name = if s.uploader.name.is_empty() { t!("tu proveedor", "your provider") } else { s.uploader.name.clone() };
+            notice(&app, "info", &t!("El clip supera {} MB: subiéndolo a {name}…", "The clip is over {} MB: uploading it to {name}…", s.discord_limit_mb));
             match tauri::async_runtime::block_on(upload::upload(&s.uploader, &path)) {
                 Ok(url) => {
                     let _ = upload::copy_text(&url);
-                    let message = format!("Subido a {name}: {url}. Enlace copiado, pégalo en Discord.");
+                    let message = t!("Subido a {name}: {url}. Enlace copiado, pégalo en Discord.", "Uploaded to {name}: {url}. Link copied, paste it into Discord.");
                     let _ = app.emit("notice", json!({ "kind": "success", "message": message, "url": url }));
                 }
-                Err(e) => notice(&app, "error", &format!("No se pudo subir el clip: {e}")),
+                Err(e) => notice(&app, "error", &t!("No se pudo subir el clip: {e}", "Couldn't upload the clip: {e}")),
             }
         } else {
-            notice(&app, "info", &format!("El clip supera {} MB y no hay proveedor de subida configurado.", s.discord_limit_mb));
+            notice(&app, "info", &t!("El clip supera {} MB y no hay proveedor de subida configurado.", "The clip is over {} MB and no upload provider is set up.", s.discord_limit_mb));
         }
     });
 }
@@ -263,12 +287,16 @@ pub fn trigger_save(app: &AppHandle, secs: Option<u32>) -> Res<u32> {
     let st = app.state::<AppState>();
     let s = st.effective();
     let (secs, post) = (secs.unwrap_or(s.buffer_seconds), s.post_seconds);
-    if !st.rec.lock().unwrap().running() {
-        return Err("La grabación en segundo plano está apagada. Actívala en Inicio para poder guardar clips.".into());
+    let nothing = {
+        let r = st.rec.lock().unwrap();
+        !r.running() && !r.has_recent(secs)
+    };
+    if nothing {
+        return Err(t!("La grabación en segundo plano está apagada. Actívala en Inicio para poder guardar clips.", "Background recording is off. Turn it on in Home to save clips."));
     }
     let game = st.game_name();
-    let title = format!("Guardando los últimos {secs} s");
-    let text = if post > 0 { format!("Y sigo grabando {post} s más") } else { game.clone() };
+    let title = t!("Guardando los últimos {secs} s", "Saving the last {secs} s");
+    let text = if post > 0 { t!("Y sigo grabando {post} s más", "And recording {post} s more") } else { game.clone() };
     tell(app, "save", &title, &text, Sound::Ok);
     let app2 = app.clone();
     Ok(spawn_job(app, &title, move |p| {
@@ -292,14 +320,11 @@ pub fn begin_recording(app: &AppHandle) -> Res<()> {
             let ff = st.ff()?;
             r.start(&s, &ff, st.ctl.clone())?;
         }
-        // Segmento en curso: puede incluir hasta 2 s previos al clic, mejor que perder el inicio.
-        let first = r.newest_index();
-        r.markers.clear();
-        r.manual = Some((first, Instant::now()));
+        r.begin_manual();
     }
     let key = s.hotkeys.get("record").filter(|k| !k.is_empty());
-    let hint = key.map_or("Para y guarda desde ClipThat".into(), |k| format!("{k} para parar y guardar"));
-    tell(app, "rec", "Grabando", &hint, Sound::Ok);
+    let hint = key.map_or(t!("Para y guarda desde ClipThat", "Stop and save from ClipThat"), |k| t!("{k} para parar y guardar", "{k} to stop and save"));
+    tell(app, "rec", &t!("Grabando", "Recording"), &hint, Sound::Ok);
     Ok(())
 }
 
@@ -307,35 +332,31 @@ pub fn end_recording(app: &AppHandle) -> Res<u32> {
     let st = app.state::<AppState>();
     let (first, elapsed, markers) = {
         let mut r = st.rec.lock().unwrap();
-        let (first, t) = r.manual.take().ok_or("No hay ninguna grabación en curso.")?;
-        let out = (first, t.elapsed().as_secs_f64(), std::mem::take(&mut r.markers));
+        let elapsed = r.manual_secs().unwrap_or(0.0);
+        let (first, _) = r.manual.take().ok_or_else(|| t!("No hay ninguna grabación en curso.", "There's no recording in progress."))?;
+        let out = (first, elapsed, std::mem::take(&mut r.markers));
         if !r.buffer_on {
             r.stop(); // cierra el último segmento antes de copiarlo
         }
         out
     };
-    tell(app, "save", "Grabación parada", "Guardando el clip…", Sound::Off);
-    save_manual(app, first, elapsed, markers)
-}
-
-fn save_manual(app: &AppHandle, first: u32, elapsed: f64, markers: Vec<f64>) -> Res<u32> {
-    let st = app.state::<AppState>();
+    tell(app, "save", &t!("Grabación parada", "Recording stopped"), &t!("Guardando el clip…", "Saving the clip…"), Sound::Off);
     let tmp = job_dir(&st);
     let segs = st.rec.lock().unwrap().snapshot(Some(first), 0, &tmp)?;
     let game = st.game_name();
     let app2 = app.clone();
-    Ok(spawn_job(app, "Guardando la grabación", move |p| finish_clip(&app2, segs, tmp, None, Info { game, markers, elapsed }, p)))
+    Ok(spawn_job(app, &t!("Guardando la grabación", "Saving the recording"), move |p| finish_clip(&app2, segs, tmp, None, Info { game, markers, elapsed }, p)))
 }
 
 pub fn mark(app: &AppHandle) -> Res<usize> {
     let n = {
         let st = app.state::<AppState>();
         let mut r = st.rec.lock().unwrap();
-        let (_, t) = r.manual.ok_or("Las marcas funcionan mientras grabas un clip. Empieza con «Grabar clip».")?;
-        r.markers.push(t.elapsed().as_secs_f64());
+        let at = r.manual_secs().ok_or_else(|| t!("Las marcas funcionan mientras grabas un clip. Empieza con «Grabar clip».", "Markers work while you record a clip. Start with \"Record clip\"."))?;
+        r.markers.push(at);
         r.markers.len()
     };
-    tell(app, "ok", &format!("Marca {n}"), "La verás en el editor del clip", Sound::Ok);
+    tell(app, "ok", &t!("Marca {n}", "Marker {n}"), &t!("La verás en el editor del clip", "You'll see it in the clip editor"), Sound::Ok);
     Ok(n)
 }
 
@@ -344,7 +365,7 @@ fn toggle_mic(app: &AppHandle) -> Res<()> {
     s.mic.muted = !s.mic.muted;
     let muted = s.mic.muted;
     commit(app, s)?;
-    let (kind, title, sound) = if muted { ("error", "Micrófono silenciado", Sound::Off) } else { ("ok", "Micrófono activado", Sound::Ok) };
+    let (kind, title, sound) = if muted { ("error", &t!("Micrófono silenciado", "Microphone muted"), Sound::Off) } else { ("ok", &t!("Micrófono activado", "Microphone on"), Sound::Ok) };
     tell(app, kind, title, "", sound);
     Ok(())
 }
@@ -353,12 +374,12 @@ pub fn screenshot(app: &AppHandle) -> Res<PathBuf> {
     let st = app.state::<AppState>();
     let s = st.effective();
     let dir = PathBuf::from(&s.output_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("No se pudo crear la carpeta de clips: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| t!("No se pudo crear la carpeta de clips: {e}", "Couldn't create the clips folder: {e}"))?;
     let out = PathBuf::from(format!("{}.png", library::unique_stem(&dir, &library::timestamp_name(), "png").to_string_lossy()));
     sources::screenshot(&s.source, &*st.ff()?, &out)?;
     st.meta.set(&out, Meta { game: st.game_name(), ..Meta::default() })?;
-    tell(app, "ok", "Captura guardada", "La tienes en la Biblioteca", Sound::Ok);
-    notice(app, "success", "Captura guardada en la Biblioteca.");
+    tell(app, "ok", &t!("Captura guardada", "Screenshot saved"), &t!("La tienes en la Biblioteca", "It's in your Library"), Sound::Ok);
+    notice(app, "success", &t!("Captura guardada en la Biblioteca.", "Screenshot saved to your Library."));
     let _ = app.emit("library", ());
     Ok(out)
 }
@@ -374,11 +395,10 @@ pub fn switch_buffer(app: &AppHandle, on: bool) -> Res<()> {
         let mut r = st.rec.lock().unwrap();
         r.buffer_on = on;
         if on {
-            let result = st.ff().and_then(|ff| r.start(&eff, &ff, st.ctl.clone()));
-            if let Err(e) = result {
-                r.buffer_on = false;
-                r.error = Some(e.clone());
-                return Err(e);
+            let ff = st.ff().inspect_err(|_| r.buffer_on = false)?;
+            // Si aún no se puede (juego cerrado o minimizado), `watch` lo sigue intentando.
+            if let Err(e) = r.start(&eff, &ff, st.ctl.clone()) {
+                r.error = Some(e);
             }
         } else if r.manual.is_none() {
             r.stop();
@@ -426,7 +446,7 @@ pub fn register_hotkeys(app: &AppHandle, s: &Settings) -> Vec<(String, String)> 
                 }
             })
             .err()
-            .map(|_| (key.clone(), format!("«{key}» ya la usa otra aplicación o no es válida. Prueba otra combinación.")))
+            .map(|_| (key.clone(), t!("«{key}» ya la usa otra aplicación o no es válida. Prueba otra combinación.", "\"{key}\" is already used by another app or isn't valid. Try another shortcut.")))
         })
         .collect()
 }
@@ -437,14 +457,32 @@ pub fn register_hotkeys(app: &AppHandle, s: &Settings) -> Vec<(String, String)> 
 fn watch_game(app: &AppHandle) {
     let active = app.state::<AppState>().game.lock().unwrap().clone();
     match active {
-        Some(g) if games::alive(g.pid) => {}
+        Some(g) if games::alive(g.pid) => follow_window(app, g),
         Some(g) => game_closed(app, g),
         None => game_search(app),
     }
 }
 
+/// El juego cambió la ventana de carga por la definitiva.
+fn follow_window(app: &AppHandle, g: ActiveGame) {
+    let Some(src) = g.source else { return };
+    let Some(hwnd) = sources::better_window(g.pid, src.hwnd) else { return };
+    let st = app.state::<AppState>();
+    let old = st.effective();
+    if let Some(s) = st.game.lock().unwrap().as_mut().and_then(|g| g.source.as_mut()) {
+        s.hwnd = hwnd;
+    }
+    let _ = st.restart_if_needed(&old, &st.effective());
+}
+
 fn game_closed(app: &AppHandle, g: ActiveGame) {
     let st = app.state::<AppState>();
+    // Lo que se grababa era el juego: sin él no hay nada más que grabar.
+    if g.source.is_some() && st.rec.lock().unwrap().manual.is_some() {
+        if let Err(e) = end_recording(app) {
+            notice(app, "error", &e);
+        }
+    }
     let old = st.effective();
     *st.game.lock().unwrap() = None;
     let stopped = {
@@ -461,7 +499,7 @@ fn game_closed(app: &AppHandle, g: ActiveGame) {
     };
     let _ = st.restart_if_needed(&old, &st.effective());
     if stopped {
-        tell(app, "info", &format!("{} cerrado", g.name), "Grabación en pausa", Sound::None);
+        tell(app, "info", &t!("{} cerrado", "{} closed", g.name), &t!("Grabación en pausa", "Recording paused"), Sound::None);
     }
 }
 
@@ -472,7 +510,13 @@ fn game_search(app: &AppHandle) {
     let Some(f) = games::detect(&s.games) else { return };
     let old = st.effective();
     let start = s.auto_game && !st.rec.lock().unwrap().running();
-    let source = start.then(|| Source { kind: "monitor".into(), monitor: sources::monitor_of(f.hwnd).unwrap_or(0), window_title: String::new() });
+    let source = start.then(|| Source {
+        kind: "game".into(),
+        monitor: sources::monitor_of(f.hwnd).unwrap_or(0),
+        window_title: f.name.clone(),
+        hwnd: f.hwnd.0 as isize,
+        whole_screen: false,
+    });
     *st.game.lock().unwrap() = Some(ActiveGame { pid: f.pid, exe: f.exe.clone(), name: f.name.clone(), source, auto_started: start });
     if !s.games.iter().any(|g| g.exe == f.exe) {
         let mut new = s.clone();
@@ -503,14 +547,15 @@ fn game_search(app: &AppHandle) {
         result
     };
     match result {
-        Ok(()) => tell(app, "rec", &format!("Grabando {}", f.name), &format!("{} guarda los últimos {} s", eff.hotkey, eff.buffer_seconds), Sound::Ok),
+        Ok(()) => tell(app, "rec", &t!("Grabando {}", "Recording {}", f.name), &t!("{} guarda los últimos {} s", "{} saves the last {} s", eff.hotkey, eff.buffer_seconds), Sound::Ok),
         Err(e) => notice(app, "error", &e),
     }
 }
 
-/// Vigila la captura cada segundo: la poda, la recupera si se cae y sigue a los juegos.
+/// Vigila la captura cada segundo: la poda, la recupera si se cae, sigue a los juegos y avisa de lo que va mal.
 pub fn watch(app: AppHandle, buffer_item: CheckMenuItem<Wry>) {
-    let (mut fails, mut retry_at, mut tick, mut shown) = (0u32, Instant::now(), 0u32, false);
+    let (mut fails, mut retry_at, mut tick, mut shown, mut resized) = (0u32, Instant::now(), 0u32, false, 0);
+    let mut known: Vec<String> = Vec::new();
     loop {
         std::thread::sleep(Duration::from_secs(1));
         tick += 1;
@@ -519,42 +564,70 @@ pub fn watch(app: AppHandle, buffer_item: CheckMenuItem<Wry>) {
         }
         let st = app.state::<AppState>();
         let eff = st.effective();
-        let (crash, on, down) = {
+        let (crash, on, manual, warnings) = {
             let mut r = st.rec.lock().unwrap();
-            let manual = r.manual.map(|(first, t)| (first, t.elapsed().as_secs_f64()));
-            let crash = r.check().map(|e| (e, manual, std::mem::take(&mut r.markers)));
-            if r.running() {
-                r.prune(eff.retain_seconds());
-                if r.uptime() > 30.0 {
-                    fails = 0;
-                }
+            let crash = r.check();
+            if r.uptime() > 30.0 {
+                fails = 0;
             }
-            (crash, r.buffer_on, !r.running())
+            let manual = r.manual.is_some();
+            // El tamaño tiene que aguantar dos segundos: al abrirse, los juegos cambian varias veces.
+            resized = if r.window_changed() { resized + 1 } else { 0 };
+            if resized >= 2 {
+                resized = 0;
+                retry_at = Instant::now();
+                r.stop();
+            }
+            r.prune(eff.retain_seconds());
+            (crash, r.buffer_on, manual, r.warnings())
         };
         if on != shown {
             shown = on;
             let _ = buffer_item.set_checked(on);
         }
-        if let Some((e, manual, markers)) = crash {
-            notice(&app, "error", &e);
-            // Lo ya grabado se salva antes de que un reinicio vacíe la carpeta.
-            if let Some((first, elapsed)) = manual {
-                if let Err(e) = save_manual(&app, first, elapsed, markers) {
-                    notice(&app, "error", &e);
-                }
+        if let Some(w) = warnings.iter().find(|w| !known.contains(w)) {
+            tell(&app, "error", &t!("Falta sonido", "Missing sound"), w, Sound::Error);
+        }
+        known = warnings;
+        if manual && tick % 10 == 0 {
+            stop_if_disk_is_full(&app);
+        }
+        if let Some(c) = crash {
+            if !c.closed && fails == 0 {
+                notice(&app, "error", &c.message);
             }
             fails += 1;
             retry_at = Instant::now() + Duration::from_secs(2);
-        } else if on && down && (1..=5).contains(&fails) && Instant::now() >= retry_at {
+        } else if (on || manual) && Instant::now() >= retry_at {
             // Cambiar de resolución o de pantalla completa tira la captura: se vuelve a levantar sola.
             if let Ok(ff) = st.ff() {
                 let mut r = st.rec.lock().unwrap();
-                if let Err(e) = r.start(&eff, &ff, st.ctl.clone()) {
-                    r.error = Some(e);
-                    fails += 1;
+                if !r.running() {
+                    let wait = match r.start(&eff, &ff, st.ctl.clone()) {
+                        Ok(()) => (2 + fails as u64 * 2).min(15),
+                        // Sin ventana o minimizada: mirarlo no cuesta nada y así vuelve enseguida.
+                        Err(e) => {
+                            r.error = Some(e);
+                            2
+                        }
+                    };
+                    retry_at = Instant::now() + Duration::from_secs(wait);
                 }
-                retry_at = Instant::now() + Duration::from_secs(3);
             }
+        }
+    }
+}
+
+/// Para y guarda la grabación manual mientras todavía cabe en el disco.
+fn stop_if_disk_is_full(app: &AppHandle) {
+    const MARGIN: u64 = 1 << 30;
+    let st = app.state::<AppState>();
+    let size = st.rec.lock().unwrap().manual_bytes();
+    let short = |dir: &Path, need: u64| library::free_space(dir).is_some_and(|free| free < need);
+    if short(&st.cache, MARGIN) || short(&st.output_dir(), size + MARGIN) {
+        notice(app, "error", &t!("Queda poco espacio en disco: he parado la grabación para poder guardarla.", "The disk is almost full: I stopped the recording so it can be saved."));
+        if let Err(e) = end_recording(app) {
+            notice(app, "error", &e);
         }
     }
 }
@@ -575,7 +648,7 @@ pub fn quit(app: &AppHandle) {
     let recording = st.rec.lock().unwrap().manual.is_some();
     if recording || st.busy.load(Ordering::Relaxed) > 0 {
         show_main(app);
-        let why = if recording { "Estás grabando un clip. Páralo y guárdalo antes de salir." } else { "Aún se está guardando un clip. Espera a que termine para salir." };
+        let why = if recording { &t!("Estás grabando un clip. Páralo y guárdalo antes de salir.", "You're recording a clip. Stop and save it before quitting.") } else { &t!("Aún se está guardando un clip. Espera a que termine para salir.", "A clip is still being saved. Wait for it to finish before quitting.") };
         notice(app, "error", why);
         return;
     }
@@ -585,18 +658,18 @@ pub fn quit(app: &AppHandle) {
 pub fn build_tray(app: &AppHandle) -> tauri::Result<CheckMenuItem<Wry>> {
     let item = |id: &str, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
     let sep = || PredefinedMenuItem::separator(app);
-    let buffer = CheckMenuItem::with_id(app, "buffer", "Grabación en segundo plano", true, false, None::<&str>)?;
+    let buffer = CheckMenuItem::with_id(app, "buffer", &t!("Grabación en segundo plano", "Background recording"), true, false, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
-            &item("open", "Abrir ClipThat")?,
+            &item("open", &t!("Abrir ClipThat", "Open ClipThat"))?,
             &sep()?,
             &buffer,
-            &item("save", "Guardar clip")?,
-            &item("record", "Grabar o parar")?,
-            &item("shot", "Captura de pantalla")?,
+            &item("save", &t!("Guardar clip", "Save clip"))?,
+            &item("record", &t!("Grabar o parar", "Record or stop"))?,
+            &item("shot", &t!("Captura de pantalla", "Screenshot"))?,
             &sep()?,
-            &item("quit", "Salir")?,
+            &item("quit", &t!("Salir", "Quit"))?,
         ],
     )?;
     let mut tray = TrayIconBuilder::with_id("main").tooltip("ClipThat").menu(&menu).show_menu_on_left_click(false);

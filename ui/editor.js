@@ -1,7 +1,7 @@
 "use strict";
 /* Editor de clips: recorte, cámara lenta, zoom, formato vertical y volumen. Usa los ayudantes de app.js. */
 
-const fmtPrecise = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`.replace(".", ",");
+const fmtPrecise = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`.replace(".", DEC);
 
 /** Tramo con dos tiradores sobre la línea de tiempo. `r` = {from, to}; `onChange(tiempo)` recibe el punto movido. */
 function rangeLane(cls, label, duration, r, onChange) {
@@ -25,7 +25,7 @@ function rangeLane(cls, label, duration, r, onChange) {
     });
     return n;
   };
-  const a = handle("from", "inicio"), b = handle("to", "final");
+  const a = handle("from", T("inicio", "start")), b = handle("to", T("final", "end"));
   lane.append(a, b);
   lane.draw = () => {
     const pc = (v) => `${(v / duration) * 100}%`;
@@ -40,31 +40,31 @@ function rangeLane(cls, label, duration, r, onChange) {
 
 function openEditor(c) {
   const D = c.duration;
-  if (!D) return toast("No se pudo leer la duración de este clip.", "error");
+  if (!D) return toast(T("No se pudo leer la duración de este clip.", "Couldn't read this clip's length."), "error");
   const ar = c.width && c.height ? c.width / c.height : 16 / 9;
   const trim = { from: 0, to: D };
   const slow = { on: false, from: D * 0.4, to: D * 0.6, speed: 0.5 };
   const zoom = { on: false, from: D * 0.4, to: D * 0.6, factor: 2, x: 0.5, y: 0.5 };
   const E = { vertical: false, center: 0.5, game: 1, mic: 1, target: false };
 
-  const video = h("video", { src: convertFileSrc(c.path), preload: "auto", playsinline: true, "aria-label": `Vista previa de ${c.name}` });
+  const video = h("video", { src: convertFileSrc(c.path), preload: "auto", playsinline: true, "aria-label": T(`Vista previa de ${c.name}`, `Preview of ${c.name}`) });
   const frame = h("div.crop-frame", { hidden: true });
   const stage = h("div.ed-stage", { style: `aspect-ratio:${ar}; max-width:calc(52vh * ${ar})` }, video, frame);
   const head = h("div.playhead");
   const time = h("span.ed-time");
-  const play = h("button.btn.small", {}, "Reproducir");
+  const play = h("button.btn.small", {}, T("Reproducir", "Play"));
   const result = h("p.hint");
   const seek = (t) => { video.pause(); video.currentTime = Math.min(Math.max(0, t), D - 0.05); };
 
   /* Pistas: recorte siempre; cámara lenta y zoom al activarlos. */
   const lanes = {
-    trim: rangeLane("trim", "Recorte", D, trim, (t) => { seek(t); update(); }),
-    slow: rangeLane("slow", "Cámara lenta", D, slow, (t) => { seek(t); update(); }),
+    trim: rangeLane("trim", T("Recorte", "Trim"), D, trim, (t) => { seek(t); update(); }),
+    slow: rangeLane("slow", T("Cámara lenta", "Slow motion"), D, slow, (t) => { seek(t); update(); }),
     zoom: rangeLane("zoom", "Zoom", D, zoom, (t) => { seek(t); update(); }),
   };
-  const ticks = c.markers.map((m, i) => h("i.tick", { style: `left:${(m / D) * 100}%`, title: `Marca ${i + 1}` }));
+  const ticks = c.markers.map((m, i) => h("i.tick", { style: `left:${(m / D) * 100}%`, title: T(`Marca ${i + 1}`, `Marker ${i + 1}`) }));
   const row = (label, lane) => h("div.lane-row", {}, h("span", {}, label), lane);
-  const rows = { slow: row("Lenta", lanes.slow), zoom: row("Zoom", lanes.zoom) };
+  const rows = { slow: row(T("Lenta", "Slow"), lanes.slow), zoom: row("Zoom", lanes.zoom) };
   const scrub = h("div.scrub", { "aria-hidden": "true" }, ticks);
   scrub.addEventListener("pointerdown", (e) => {
     scrub.setPointerCapture(e.pointerId);
@@ -74,7 +74,7 @@ function openEditor(c) {
   });
   scrub.addEventListener("pointerup", () => (scrub.onpointermove = null));
   scrub.append(head);
-  const timeline = h("div.timeline", {}, row("Ir a", scrub), row("Recorte", lanes.trim), rows.slow, rows.zoom);
+  const timeline = h("div.timeline", {}, row(T("Ir a", "Go to"), scrub), row(T("Recorte", "Trim"), lanes.trim), rows.slow, rows.zoom);
 
   const within = (r, t) => r.on && t >= r.from && t < r.to;
   const zoomBox = () => { const w = 1 / zoom.factor; const at = (v) => Math.min(Math.max(0, v - w / 2), 1 - w); return [at(zoom.x), at(zoom.y)]; };
@@ -106,7 +106,7 @@ function openEditor(c) {
     frame.style.width = `${w * 100}%`;
     frame.style.left = `${(1 - w) * E.center * 100}%`;
     stage.classList.toggle("aiming", zoom.on);
-    result.textContent = `El clip nuevo durará ${fmtPrecise(length())}. El original no se toca.`;
+    result.textContent = T(`El clip nuevo durará ${fmtPrecise(length())}. El original no se toca.`, `The new clip will be ${fmtPrecise(length())} long. The original isn't touched.`);
   }
 
   play.addEventListener("click", () => {
@@ -114,9 +114,9 @@ function openEditor(c) {
     if (video.currentTime < trim.from || video.currentTime >= trim.to - 0.1) video.currentTime = trim.from;
     video.play().catch(fail);
   });
-  video.addEventListener("play", () => (play.textContent = "Pausar"));
-  video.addEventListener("pause", () => (play.textContent = "Reproducir"));
-  const error = h("p.note.warn", { hidden: true }, "Este formato no se puede previsualizar aquí, pero los cambios se aplican igual al crear el clip.");
+  video.addEventListener("play", () => (play.textContent = T("Pausar", "Pause")));
+  video.addEventListener("pause", () => (play.textContent = T("Reproducir", "Play")));
+  const error = h("p.note.warn", { hidden: true }, T("Este formato no se puede previsualizar aquí, pero los cambios se aplican igual al crear el clip.", "This format can't be previewed here, but the changes are still applied when you create the clip."));
   video.addEventListener("error", () => (error.hidden = false));
 
   /* Tocar la imagen elige el centro del zoom. */
@@ -144,20 +144,20 @@ function openEditor(c) {
     r.to = r.from + len;
     lane.draw();
   };
-  const speed = h("select", { "aria-label": "Velocidad" }, [[0.75, "75%"], [0.5, "50%"], [0.25, "25%"]].map(([v, l]) => h("option", { value: v }, l)));
+  const speed = h("select", { "aria-label": T("Velocidad", "Speed") }, [[0.75, "75%"], [0.5, "50%"], [0.25, "25%"]].map(([v, l]) => h("option", { value: v }, l)));
   speed.value = "0.5";
   speed.addEventListener("change", () => { slow.speed = Number(speed.value); update(); });
-  const zx = slider(50, 0, 100, 1, (v) => (zoom.x = v / 100), pct, "Centro del zoom en horizontal");
-  const zy = slider(50, 0, 100, 1, (v) => (zoom.y = v / 100), pct, "Centro del zoom en vertical");
-  const slowOpts = field("Velocidad", speed);
+  const zx = slider(50, 0, 100, 1, (v) => (zoom.x = v / 100), pct, T("Centro del zoom en horizontal", "Horizontal zoom center"));
+  const zy = slider(50, 0, 100, 1, (v) => (zoom.y = v / 100), pct, T("Centro del zoom en vertical", "Vertical zoom center"));
+  const slowOpts = field(T("Velocidad", "Speed"), speed);
   const zoomOpts = h("div.sub-cells", {},
-    field("Aumento", slider(200, 120, 400, 10, (v) => (zoom.factor = v / 100), (v) => `${(v / 100).toFixed(1).replace(".", ",")}×`, "Aumento del zoom")),
-    field("Horizontal", zx), field("Vertical", zy), h("p.hint.cell", {}, "Toca la imagen para elegir el centro."));
-  const vertOpts = field("Parte visible", slider(50, 0, 100, 1, (v) => { E.center = v / 100; update(); }, pct, "Parte visible en vertical"));
+    field(T("Aumento", "Magnification"), slider(200, 120, 400, 10, (v) => (zoom.factor = v / 100), (v) => `${(v / 100).toFixed(1).replace(".", DEC)}×`, T("Aumento del zoom", "Zoom magnification"))),
+    field("Horizontal", zx), field("Vertical", zy), h("p.hint.cell", {}, T("Toca la imagen para elegir el centro.", "Click the picture to choose the center.")));
+  const vertOpts = field(T("Parte visible", "Visible part"), slider(50, 0, 100, 1, (v) => { E.center = v / 100; update(); }, pct, T("Parte visible en vertical", "Visible part in vertical")));
 
-  const effects = h("div.card.list", {}, toggle(slow, "on", "Cámara lenta", place(slow, lanes.slow)), slowOpts, toggle(zoom, "on", "Zoom", place(zoom, lanes.zoom)), zoomOpts, toggle(E, "vertical", "Vertical (9:16)"), vertOpts);
+  const effects = h("div.card.list", {}, toggle(slow, "on", T("Cámara lenta", "Slow motion"), place(slow, lanes.slow)), slowOpts, toggle(zoom, "on", "Zoom", place(zoom, lanes.zoom)), zoomOpts, toggle(E, "vertical", "Vertical (9:16)"), vertOpts);
   const vol = (key, label) => field(label, slider(100, 0, 200, 5, (v) => (E[key] = v / 100), pct, label));
-  const audio = c.audio >= 3 ? [vol("game", "Juego"), vol("mic", "Micrófono")] : c.audio ? [vol("game", "Volumen")] : [];
+  const audio = c.audio >= 3 ? [vol("game", T("Juego", "Game")), vol("mic", T("Micrófono", "Mic"))] : c.audio ? [vol("game", T("Volumen", "Volume"))] : [];
 
   const create = h("button.btn.primary", {
     onclick: async () => {
@@ -166,25 +166,25 @@ function openEditor(c) {
       const edit = { start: trim.from, end: trim.to, vertical: E.vertical, center: E.center, slow: part(slow), zoom: part(zoom), game_volume: E.game, mic_volume: E.mic };
       try { await invoke("edit_clip", { path: c.path, edit, targetMb: E.target ? S.discord_limit_mb : 0 }); dlg.close(); } catch (e) { fail(e); create.disabled = false; }
     },
-  }, "Crear clip nuevo");
+  }, T("Crear clip nuevo", "Create new clip"));
   const shot = h("button.btn.small", {
     onclick: async () => {
-      try { await invoke("save_frame", { path: c.path, at: video.currentTime }); toast("Fotograma guardado en la Biblioteca.", "success"); loadClips(); } catch (e) { fail(e); }
+      try { await invoke("save_frame", { path: c.path, at: video.currentTime }); toast(T("Fotograma guardado en la Biblioteca.", "Frame saved to your Library."), "success"); loadClips(); } catch (e) { fail(e); }
     },
-  }, "Guardar fotograma");
+  }, T("Guardar fotograma", "Save frame"));
 
   showDialog(h("div.editor", {},
     h("div.ed-main", {}, stage, error,
       h("div.row.between", {}, h("div.row", {}, play, shot), time), timeline,
-      c.markers.length ? h("div.row", {}, h("span.hint", {}, "Marcas"), c.markers.map((m, i) => h("button.btn.small", {
-        title: "Recorta desde 20 s antes hasta 5 s después de la marca",
+      c.markers.length ? h("div.row", {}, h("span.hint", {}, T("Marcas", "Markers")), c.markers.map((m, i) => h("button.btn.small", {
+        title: T("Recorta desde 20 s antes hasta 5 s después de la marca", "Trims from 20 s before to 5 s after the marker"),
         onclick: () => { trim.from = Math.max(0, m - 20); trim.to = Math.min(D, Math.max(m + 5, trim.from + 0.5)); lanes.trim.draw(); update(); seek(trim.from); },
       }, `${i + 1}: ${fmtDur(m)}`))) : null),
-    h("div.player-side", {}, h("h2", {}, "Editar clip"), effects,
+    h("div.player-side", {}, h("h2", {}, T("Editar clip", "Edit clip")), effects,
       audio.length ? h("div.card.list", {}, audio) : null,
-      audio.length ? h("p.hint", {}, c.audio >= 3 ? "Los volúmenes se aplican al crear el clip; aquí sigues oyendo la mezcla original." : "Este clip tiene el audio ya mezclado: no se puede separar tu voz del juego.") : null,
-      h("div.card.list", {}, toggle(E, "target", `Que quepa en Discord (${S.discord_limit_mb} MB)`)),
-      result, h("div.dlg-actions", {}, h("button.btn.ghost", { onclick: () => openPlayer(c) }, "Volver"), create))), true);
+      audio.length ? h("p.hint", {}, c.audio >= 3 ? T("Los volúmenes se aplican al crear el clip; aquí sigues oyendo la mezcla original.", "Volumes are applied when the clip is created; here you still hear the original mix.") : T("Este clip tiene el audio ya mezclado: no se puede separar tu voz del juego.", "This clip's audio is already mixed: your voice can't be separated from the game.")) : null,
+      h("div.card.list", {}, toggle(E, "target", T(`Que quepa en Discord (${S.discord_limit_mb} MB)`, `Fit in Discord (${S.discord_limit_mb} MB)`))),
+      result, h("div.dlg-actions", {}, h("button.btn.ghost", { onclick: () => openPlayer(c) }, T("Volver", "Back")), create))), true);
   update();
   requestAnimationFrame(paint);
 }

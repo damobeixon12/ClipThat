@@ -1,7 +1,9 @@
 //! Audio por aplicación: lista de procesos, sesiones de audio y captura en bucle de un árbol de procesos
 //! (API «process loopback», Windows 10 2004 o posterior).
+use crate::t;
 use super::audio::RATE;
 use crate::settings::AppAudio;
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::mem::{size_of, ManuallyDrop};
 use std::sync::mpsc;
@@ -130,11 +132,12 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Done_Impl {
 pub struct ProcLoopback {
     client: IAudioClient,
     capture: IAudioCaptureClient,
+    dead: Cell<bool>,
 }
 
 impl ProcLoopback {
     pub fn open(pid: u32, include: bool) -> Result<Self, String> {
-        Self::open_inner(pid, include).map_err(|e| format!("Windows no permitió capturar el audio de esa aplicación ({e})"))
+        Self::open_inner(pid, include).map_err(|e| t!("Windows no permitió capturar el audio de esa aplicación ({e})", "Windows didn't allow capturing that app's audio ({e})"))
     }
 
     fn open_inner(pid: u32, include: bool) -> windows::core::Result<Self> {
@@ -172,14 +175,26 @@ impl ProcLoopback {
             client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 2_000_000, 0, &fmt, None)?;
             let capture: IAudioCaptureClient = client.GetService()?;
             client.Start()?;
-            Ok(Self { client, capture })
+            Ok(Self { client, capture, dead: Cell::new(false) })
         }
+    }
+
+    pub fn alive(&self) -> bool {
+        !self.dead.get()
     }
 
     /// Vuelca en `q` lo que haya llegado desde la última vez.
     pub fn read(&self, q: &mut VecDeque<f32>) {
         unsafe {
-            while self.capture.GetNextPacketSize().unwrap_or(0) > 0 {
+            loop {
+                match self.capture.GetNextPacketSize() {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(_) => {
+                        self.dead.set(true); // Windows invalidó el flujo (p. ej. al cambiar de cascos)
+                        break;
+                    }
+                }
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
                 if self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None).is_err() {
                     break;

@@ -1,4 +1,5 @@
 "use strict";
+/* T("español", "english") y LANG vienen de i18n.js. */
 const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -33,10 +34,10 @@ const ICON = {
 };
 const CHECK = '<svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
-const fmtSize = (b) => (b >= 1024 * MiB ? `${(b / 1024 / MiB).toFixed(2)} GB` : `${(b / MiB).toFixed(1)} MB`).replace(".", ",");
+const fmtSize = (b) => (b >= 1024 * MiB ? `${(b / 1024 / MiB).toFixed(2)} GB` : `${(b / MiB).toFixed(1)} MB`).replace(".", DEC);
 const fmtDur = (s) => { s = Math.max(0, Math.round(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const fmtSecs = (s) => (s >= 60 && s % 60 === 0 ? `${s / 60} min` : `${s} s`);
-const dateFmt = new Intl.DateTimeFormat("es", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const dateFmt = new Intl.DateTimeFormat(LANG, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const fmtDate = (unix) => dateFmt.format(new Date(unix * 1000));
 const errText = (e) => (typeof e === "string" ? e : e?.message || JSON.stringify(e));
 
@@ -45,17 +46,18 @@ let FF = null;         // estado de FFmpeg
 let ST = null;         // estado de captura
 let SRC = { monitors: [], windows: [], inputs: [], outputs: [] };
 let tokenSet = false;
+let version = "";
 let clips = [];
 let page = "home";
 const jobDone = new Map(); // id de trabajo -> callback al terminar
 
 /* ---------------- avisos ---------------- */
-function toast(message, kind = "info", actions = []) {
-  const close = h("button.icon-btn", { "aria-label": "Cerrar aviso", onclick: () => t.remove(), html: ICON.close });
+function toast(message, kind = "info", actions = [], stay = false) {
+  const close = h("button.icon-btn", { "aria-label": T("Cerrar aviso", "Dismiss"), onclick: () => t.remove(), html: ICON.close });
   const t = h(`div.toast.${kind}`, {}, h("div.row.between", {}, h("span.toast-msg", {}, message), close));
   if (actions.length) t.append(h("div.row", {}, actions.map(([label, fn]) => h("button.btn", { onclick: () => { t.remove(); fn(); } }, label))));
   $("#toasts").append(t);
-  setTimeout(() => t.remove(), kind === "error" ? 12000 : 7000);
+  if (!stay) setTimeout(() => t.remove(), kind === "error" ? 12000 : 7000);
 }
 const fail = (e) => toast(errText(e), "error");
 
@@ -102,12 +104,12 @@ function renderTape() {
   tape.classList.toggle("rec", rec);
   const pill = $("#livePill");
   pill.className = "pill" + (rec ? " rec" : ST?.running ? " on" : "");
-  pill.textContent = rec ? `REC ${fmtDur(ST.recording)}` : ST?.running ? "Búfer activo" : "En pausa";
+  pill.textContent = rec ? `REC ${fmtDur(ST.recording)}` : ST?.running ? T("Búfer activo", "Buffer on") : T("En pausa", "Paused");
   $("#preview").classList.toggle("recording", rec);
   const meta = $("#tapeMeta");
-  if (rec) meta.innerHTML = `Grabando clip: <b>${fmtDur(ST.recording)}</b>${ST.markers ? `, ${ST.markers} ${ST.markers === 1 ? "marca" : "marcas"}` : ""}`;
-  else if (ST?.running) meta.innerHTML = `<b>${fmtDur(Math.min(ST.uptime, secs))}</b> de ${fmtDur(secs)} listos para guardar`;
-  else meta.textContent = "El búfer está vacío. Activa la grabación en segundo plano.";
+  if (rec) meta.innerHTML = T(`Grabando clip: <b>${fmtDur(ST.recording)}</b>${ST.markers ? `, ${ST.markers} ${ST.markers === 1 ? "marca" : "marcas"}` : ""}`, `Recording clip: <b>${fmtDur(ST.recording)}</b>${ST.markers ? `, ${ST.markers} ${ST.markers === 1 ? "marker" : "markers"}` : ""}`);
+  else if (ST?.running) meta.innerHTML = T(`<b>${fmtDur(Math.min(ST.uptime, secs))}</b> de ${fmtDur(secs)} listos para guardar`, `<b>${fmtDur(Math.min(ST.uptime, secs))}</b> of ${fmtDur(secs)} ready to save`);
+  else meta.textContent = T("El búfer está vacío. Activa la grabación en segundo plano.", "The buffer is empty. Turn on background recording.");
 }
 
 function renderHome() {
@@ -120,37 +122,37 @@ function renderHome() {
   banner.hidden = !!ffOk;
   if (!ffOk) {
     banner.replaceChildren(
-      h("strong", {}, FF ? "Falta FFmpeg" : "Comprobando FFmpeg…"),
-      h("p", {}, FF?.error || "ClipThat usa FFmpeg para capturar y comprimir vídeo."),
-      h("div.row", {}, h("button.btn", { onclick: checkFfmpeg }, "Volver a comprobar"), h("button.btn.ghost", { onclick: pickFfmpeg }, "Elegir ffmpeg.exe"))
+      h("strong", {}, FF ? T("Falta FFmpeg", "FFmpeg is missing") : T("Comprobando FFmpeg…", "Checking FFmpeg…")),
+      h("p", {}, FF?.error || T("ClipThat usa FFmpeg para capturar y comprimir vídeo.", "ClipThat uses FFmpeg to capture and compress video.")),
+      FF ? h("div.row", {}, h("button.btn.primary", { onclick: installFfmpeg, disabled: installing }, installing ? T("Instalando…", "Installing…") : T("Instalar FFmpeg", "Install FFmpeg")), h("button.btn", { onclick: checkFfmpeg }, T("Volver a comprobar", "Check again")), h("button.btn.ghost", { onclick: pickFfmpeg }, T("Elegir ffmpeg.exe", "Choose ffmpeg.exe"))) : ""
     );
   }
 
   let title, sub;
-  if (rec) { title = "Grabando clip"; sub = "Pulsa «Detener y guardar» cuando acabes. El clip se comprime y aparece en la Biblioteca."; }
-  else if (running) { title = "Grabando en segundo plano"; sub = `Pulsa ${S.hotkey} en cualquier momento, también dentro del juego, para guardar los últimos ${fmtSecs(bufSecs())}${S.post_seconds ? ` y los ${S.post_seconds} s siguientes` : ""}.`; }
-  else if (ST?.error) { title = "La captura se detuvo"; sub = ST.error; }
-  else { title = "Grabación en pausa"; sub = `Activa la grabación en segundo plano para poder guardar los últimos ${fmtSecs(bufSecs())} con ${S.hotkey}.`; }
-  if (ST?.game && running && !rec) title = `Grabando ${ST.game.name}`;
+  if (rec) { title = T("Grabando clip", "Recording clip"); sub = T("Pulsa «Detener y guardar» cuando acabes. El clip se comprime y aparece en la Biblioteca.", "Press \"Stop and save\" when you're done. The clip will appear in your Library."); }
+  else if (running) { title = T("Grabando en segundo plano", "Recording in the background"); sub = T(`Pulsa ${S.hotkey} en cualquier momento, también dentro del juego, para guardar los últimos ${fmtSecs(bufSecs())}${S.post_seconds ? ` y los ${S.post_seconds} s siguientes` : ""}.`, `Press ${S.hotkey} at any time, even inside the game, to save the last ${fmtSecs(bufSecs())}${S.post_seconds ? ` and the next ${S.post_seconds} s` : ""}.`); }
+  else if (ST?.error) { title = ST.buffer_on ? T("Esperando para grabar", "Waiting to record") : T("La captura se detuvo", "The capture stopped"); sub = ST.error; }
+  else { title = T("Grabación en pausa", "Recording paused"); sub = T(`Activa la grabación en segundo plano para poder guardar los últimos ${fmtSecs(bufSecs())} con ${S.hotkey}.`, `Turn on background recording to save the last ${fmtSecs(bufSecs())} with ${S.hotkey}.`); }
+  if (ST?.game && running && !rec) title = T(`Grabando ${ST.game.name}`, `Recording ${ST.game.name}`);
   $("#homeTitle").textContent = title;
   $("#homeSub").textContent = sub;
 
   const save = $("#btnSave");
-  save.replaceChildren(`Guardar últimos ${fmtSecs(bufSecs())}`, h("kbd", {}, S.hotkey));
+  save.replaceChildren(T(`Guardar últimos ${fmtSecs(bufSecs())}`, `Save last ${fmtSecs(bufSecs())}`), h("kbd", {}, S.hotkey));
   save.disabled = !running || !ffOk;
-  save.title = running ? "" : "Activa la grabación en segundo plano primero";
+  save.title = running ? "" : T("Activa la grabación en segundo plano primero", "Turn on background recording first");
   const recBtn = $("#btnRecord");
-  recBtn.textContent = rec ? "Detener y guardar" : "Grabar clip";
+  recBtn.textContent = rec ? T("Detener y guardar", "Stop and save") : T("Grabar clip", "Record clip");
   recBtn.classList.toggle("active", rec);
   recBtn.disabled = !ffOk;
   const markBtn = $("#btnMark");
   markBtn.hidden = !rec;
-  markBtn.replaceChildren("Marcar jugada", ...(S.hotkeys.marker ? [h("kbd", {}, S.hotkeys.marker)] : []));
+  markBtn.replaceChildren(T("Marcar jugada", "Mark moment"), ...(S.hotkeys.marker ? [h("kbd", {}, S.hotkeys.marker)] : []));
   $("#btnShot").disabled = !ffOk;
-  $("#btnShot").title = `Captura de pantalla${S.hotkeys.shot ? ` (${S.hotkeys.shot})` : ""}`;
-  const why = !ffOk ? "Los botones se activan cuando ClipThat encuentre FFmpeg."
+  $("#btnShot").title = T(`Captura de pantalla${S.hotkeys.shot ? ` (${S.hotkeys.shot})` : ""}`, `Screenshot${S.hotkeys.shot ? ` (${S.hotkeys.shot})` : ""}`);
+  const why = !ffOk ? T("Los botones se activan cuando ClipThat encuentre FFmpeg.", "The buttons turn on once ClipThat finds FFmpeg.")
     : rec ? ""
-    : !running ? `«Guardar últimos ${fmtSecs(bufSecs())}» necesita la grabación en segundo plano activada.` : "";
+    : !running ? T(`«Guardar últimos ${fmtSecs(bufSecs())}» necesita la grabación en segundo plano activada.`, `"Save last ${fmtSecs(bufSecs())}" needs background recording to be on.`) : "";
   $("#actionHint").textContent = why;
   $("#actionHint").hidden = !why;
 
@@ -161,14 +163,14 @@ function renderHome() {
   if (!$(`#bufSeconds option[value="${S.buffer_seconds}"]`)) $("#bufSeconds").append(h("option", { value: S.buffer_seconds, selected: true }, fmtSecs(S.buffer_seconds)));
 
   $("#postSeconds").value = String(S.post_seconds);
-  if (!$("#postSeconds").value) $("#postSeconds").append(h("option", { value: S.post_seconds, selected: true }, `${S.post_seconds} s más`));
+  if (!$("#postSeconds").value) $("#postSeconds").append(h("option", { value: S.post_seconds, selected: true }, T(`${S.post_seconds} s más`, `${S.post_seconds} s more`)));
   const own = ST?.game && S.games.find((g) => g.exe === ST.game.exe)?.custom;
-  $("#gameHint").textContent = !ST?.game ? (S.auto_game ? "La grabación se encenderá al abrir un juego y se apagará al cerrarlo." : "")
-    : own ? `${ST.game.name} está abierto y usa sus propios ajustes (Ajustes, Juegos).`
-    : ST.game.auto ? `${ST.game.name} está abierto. La grabación se apagará al cerrarlo.` : `${ST.game.name} está abierto.`;
+  $("#gameHint").textContent = !ST?.game ? (S.auto_game ? T("La grabación se encenderá al abrir un juego y se apagará al cerrarlo.", "Recording will turn on when you open a game and off when you close it.") : "")
+    : own ? T(`${ST.game.name} está abierto y usa sus propios ajustes (Ajustes, Juegos).`, `${ST.game.name} is open and uses its own settings (Settings, Games).`)
+    : ST.game.auto ? T(`${ST.game.name} está abierto. La grabación se apagará al cerrarlo.`, `${ST.game.name} is open. Recording will turn off when you close it.`) : T(`${ST.game.name} está abierto.`, `${ST.game.name} is open.`);
   renderToggles();
   const n = S.app_audio.apps.length;
-  $("#appsValue").textContent = S.app_audio.mode === "all" ? "Todas" : `${S.app_audio.mode === "only" ? "Solo" : "Todas menos"} ${n}`;
+  $("#appsValue").textContent = S.app_audio.mode === "all" ? T("Todas", "All") : `${S.app_audio.mode === "only" ? T("Solo", "Only") : T("Todas menos", "All except")} ${n}`;
 
   $$("#srcKind button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.kind === S.source.kind)));
   renderSourcePick();
@@ -197,8 +199,8 @@ function renderHome() {
 function renderRail() {
   const rec = ST?.recording != null;
   const dot = h("span.dot" + (rec ? ".rec" : ST?.running ? ".on" : ""));
-  const label = rec ? `Grabando ${fmtDur(ST.recording)}` : ST?.running ? "Búfer activo" : "Búfer apagado";
-  $("#railStatus").replaceChildren(h("div.state", {}, dot, label), h("div", {}, "Guardar clip: ", h("kbd", {}, S.hotkey)));
+  const label = rec ? T(`Grabando ${fmtDur(ST.recording)}`, `Recording ${fmtDur(ST.recording)}`) : ST?.running ? T("Búfer activo", "Buffer on") : T("Búfer apagado", "Buffer off");
+  $("#railStatus").replaceChildren(h("div.state", {}, dot, label), h("div", {}, T("Guardar clip: ", "Save clip: "), h("kbd", {}, S.hotkey)));
 }
 
 function renderSourcePick() {
@@ -206,22 +208,29 @@ function renderSourcePick() {
   const kind = S.source.kind;
   let opts;
   if (kind === "monitor") {
-    opts = SRC.monitors.map((m) => h("option", { value: m.index }, `${m.name}: ${m.width}×${m.height}${m.primary ? ", principal" : ""}`));
+    opts = SRC.monitors.map((m) => h("option", { value: m.index }, `${m.name}: ${m.width}×${m.height}${m.primary ? T(", principal", ", main") : ""}`));
     pick.replaceChildren(...opts);
     pick.value = String(S.source.monitor);
   } else {
     const titles = SRC.windows.map((w) => w.title);
     if (S.source.window_title && !titles.includes(S.source.window_title)) titles.unshift(S.source.window_title);
-    opts = [h("option", { value: "" }, kind === "game" ? "Elige la ventana del juego…" : "Elige una ventana…"), ...titles.map((t) => h("option", { value: t }, t))];
+    opts = [h("option", { value: "" }, kind === "game" ? T("Elige la ventana del juego…", "Choose the game window…") : T("Elige una ventana…", "Choose a window…")), ...titles.map((t) => h("option", { value: t }, t))];
     pick.replaceChildren(...opts);
     pick.value = S.source.window_title;
   }
+  const oneWindow = !FF?.ok || FF.info.has_gfxcapture;
   const hints = {
     monitor: !FF?.ok || FF.info.has_ddagrab
-      ? "Graba el monitor completo con captura por GPU. Recomendado para juegos a pantalla completa."
-      : "Graba el monitor completo (modo compatibilidad GDI: tu FFmpeg no tiene captura por GPU, los juegos en pantalla completa exclusiva pueden verse en negro).",
-    window: "Graba solo esa ventana, aunque tenga otras encima. Algunos juegos acelerados por GPU se ven en negro con este modo; si te pasa, usa «Juego».",
-    game: "Elige la ventana del juego: ClipThat graba la pantalla en la que está, con captura por GPU. El juego debe estar abierto al activar la grabación.",
+      ? T("Graba el monitor completo con captura por GPU. Recomendado para juegos a pantalla completa.", "Records the whole display using the GPU. Everything on it will be in the clip.")
+      : T("Graba el monitor completo (modo compatibilidad GDI: tu FFmpeg no tiene captura por GPU, los juegos en pantalla completa exclusiva pueden verse en negro).", "Records the whole display (GDI compatibility mode: your FFmpeg has no GPU capture, so games in exclusive full screen may look black)."),
+    window: oneWindow
+      ? T("Graba solo esa ventana, aunque tenga otras encima.", "Records only that window, even if others cover it.")
+      : T("Graba solo esa ventana, aunque tenga otras encima. Con tu versión de FFmpeg, algunos juegos se ven en negro; si te pasa, usa «Juego» o actualiza FFmpeg.", "Records only that window, even if others cover it. With your FFmpeg version some games look black; if so, use \"Game\" or update FFmpeg."),
+    game: !oneWindow
+      ? T("Graba toda la pantalla en la que está el juego, porque tu FFmpeg es anterior a la 8.1. Actualízalo para grabar solo su ventana.", "Records the whole display the game is on, because your FFmpeg is older than 8.1. Update it to record only the game window.")
+      : S.game_window_only
+      ? T("Graba solo la ventana del juego: si sales con Alt+Tab, lo demás no aparece.", "Records only the game window: if you Alt+Tab out, nothing else appears.")
+      : T("Graba toda la pantalla en la que está el juego. Puedes cambiarlo en Ajustes, Juegos.", "Records the whole display the game is on. You can change it in Settings, Games."),
   };
   $("#srcHint").textContent = hints[kind];
 }
@@ -229,7 +238,7 @@ function renderSourcePick() {
 let previewBusy = false;
 async function refreshPreview() {
   const img = $("#previewImg"), msg = $("#previewMsg");
-  if (FF && !FF.ok) { img.hidden = true; msg.hidden = false; msg.textContent = "La vista previa y la grabación necesitan FFmpeg."; return; }
+  if (FF && !FF.ok) { img.hidden = true; msg.hidden = false; msg.textContent = T("La vista previa y la grabación necesitan FFmpeg.", "The preview and recording need FFmpeg."); return; }
   if (previewBusy || page !== "home" || !FF || document.hidden) return;
   previewBusy = true;
   try {
@@ -240,7 +249,7 @@ async function refreshPreview() {
   } catch (e) {
     img.hidden = true;
     msg.hidden = false;
-    msg.textContent = errText(e) || "No se pudo cargar la vista previa.";
+    msg.textContent = errText(e) || T("No se pudo cargar la vista previa.", "Couldn't load the preview.");
   } finally {
     previewBusy = false;
   }
@@ -259,8 +268,8 @@ $$("[data-toggle]").forEach((b) => b.addEventListener("click", () => saveSetting
 
 /** Qué aplicaciones suenan en los clips. Los cambios se aplican al momento. */
 async function openApps() {
-  const MODES = [["all", "Todas", "Se graba todo lo que suena en el PC."], ["only", "Solo las elegidas", "Por ejemplo, solo el juego."], ["except", "Todas menos las elegidas", "Por ejemplo, sin Spotify ni Discord."]];
-  const modes = h("div.card.list", { role: "radiogroup", "aria-label": "Qué se graba" });
+  const MODES = [["all", T("Todas", "All"), T("Se graba todo lo que suena en el PC.", "Everything that plays on the PC is recorded.")], ["only", T("Solo las elegidas", "Only the chosen ones"), T("Por ejemplo, solo el juego.", "For example, only the game.")], ["except", T("Todas menos las elegidas", "All except the chosen ones"), T("Por ejemplo, sin Spotify ni Discord.", "For example, without Spotify or Discord.")]];
+  const modes = h("div.card.list", { role: "radiogroup", "aria-label": T("Qué se graba", "What is recorded") });
   const apps = h("div.card.list");
   const state = h("p.group-foot");
   let found = [];
@@ -271,11 +280,11 @@ async function openApps() {
     const names = [...new Set([...picked, ...found])].sort();
     apps.hidden = mode === "all" || !names.length;
     apps.replaceChildren(...names.map((n) => h("button.cell.choice", { role: "checkbox", "aria-checked": String(picked.includes(n)), onclick: () => set({ apps: picked.includes(n) ? picked.filter((x) => x !== n) : [...picked, n] }) }, h("span", {}, h("strong", {}, n.replace(/\.exe$/, ""))), h("span.check-slot", { html: CHECK }))));
-    state.textContent = mode === "all" ? "" : !names.length ? "Ahora mismo no suena ninguna aplicación. Pon algo a sonar y pulsa «Actualizar»." : mode === "only" && !picked.length ? "No has elegido ninguna: los clips saldrán sin sonido del PC." : "Aparecen las que están sonando ahora y las que ya elegiste.";
+    state.textContent = mode === "all" ? "" : !names.length ? T("Ahora mismo no suena ninguna aplicación. Pon algo a sonar y pulsa «Actualizar».", "No app is playing sound right now. Play something and press \"Refresh\".") : mode === "only" && !picked.length ? T("No has elegido ninguna: los clips saldrán sin sonido del PC.", "You haven't chosen any: clips won't have PC sound.") : T("Aparecen las que están sonando ahora y las que ya elegiste.", "These are the apps playing now and the ones you already chose.");
   }
   const load = async () => { try { found = await invoke("list_apps"); } catch (e) { fail(e); } draw(); };
   draw();
-  showDialog(h("div.dlg", {}, h("h2", {}, "Aplicaciones que suenan"), modes, apps, state, h("div.dlg-actions", {}, h("button.btn.ghost", { onclick: load }, "Actualizar"), closeBtn("Listo"))));
+  showDialog(h("div.dlg", {}, h("h2", {}, T("Aplicaciones que suenan", "Apps you hear")), modes, apps, state, h("div.dlg-actions", {}, h("button.btn.ghost", { onclick: load }, T("Actualizar", "Refresh")), closeBtn(T("Listo", "Done")))));
   load();
 }
 
@@ -283,7 +292,7 @@ async function openApps() {
 $("#appsBtn").addEventListener("click", openApps);
 $("#postSeconds").addEventListener("change", (e) => saveSettings({ post_seconds: Number(e.target.value) }));
 $("#btnMark").addEventListener("click", async () => {
-  try { const n = await invoke("add_marker"); toast(`Marca ${n} puesta. La verás al editar el clip.`, "success"); ST = await invoke("get_status"); renderTape(); } catch (e) { fail(e); }
+  try { const n = await invoke("add_marker"); toast(T(`Marca ${n} puesta. La verás al editar el clip.`, `Marker ${n} added. You'll see it when you edit the clip.`), "success"); ST = await invoke("get_status"); renderTape(); } catch (e) { fail(e); }
 });
 $("#btnShot").addEventListener("click", () => invoke("take_screenshot").catch(fail));
 $("#bufSwitch").addEventListener("click", async () => {
@@ -335,7 +344,7 @@ listen("job", ({ payload: j }) => {
     if (!card) {
       card = h(`div.job`, { id: `job-${j.id}` }, h("span", {}, j.title), h("progress", { max: 1, value: 0, "aria-label": j.title }));
       $("#jobs").append(card);
-      if (j.title.startsWith("Guardando los últimos")) { $("#tape").classList.remove("flash"); void $("#tape").offsetWidth; $("#tape").classList.add("flash"); }
+      if (/^(Guardando los últimos|Saving the last)/.test(j.title)) { $("#tape").classList.remove("flash"); void $("#tape").offsetWidth; $("#tape").classList.add("flash"); }
     }
     $("progress", card).value = j.progress;
     return;
@@ -346,12 +355,12 @@ listen("job", ({ payload: j }) => {
   if (j.state === "error") return toast(j.message, "error");
   const c = j.clip;
   const notes = c.notes?.length ? ` ${c.notes.join(" ")}` : "";
-  toast(`Clip guardado: ${fmtDur(c.duration)}, ${fmtSize(c.size)}.${notes}`, "success", [["Ver en la Biblioteca", () => go("library")]]);
+  toast(T(`Clip guardado: ${fmtDur(c.duration)}, ${fmtSize(c.size)}.${notes}`, `Clip saved: ${fmtDur(c.duration)}, ${fmtSize(c.size)}.${notes}`), "success", [[T("Ver en la Biblioteca", "See in Library"), () => go("library")]]);
   if (page === "library") loadClips();
   cb?.(c);
 });
 listen("notice", ({ payload: n }) => toast(n.message, n.kind || "info",
-  n.url ? [["Copiar enlace", () => invoke("copy_text", { text: n.url }).then(() => toast("Enlace copiado.", "success"), fail)], ["Abrir Discord", () => invoke("open_discord").catch(fail)]] : []));
+  n.url ? [[T("Copiar enlace", "Copy link"), () => invoke("copy_text", { text: n.url }).then(() => toast(T("Enlace copiado.", "Link copied."), "success"), fail)], [T("Abrir Discord", "Open Discord"), () => invoke("open_discord").catch(fail)]] : []));
 listen("settings", ({ payload }) => { S = payload; renderHome(); if (page === "settings") renderSettings(); });
 listen("library", () => { if (page === "library") loadClips(); });
 listen("ffmpeg", ({ payload }) => { FF = payload; renderHome(); refreshPreview(); if (page === "settings") renderSettings(); });
@@ -360,7 +369,7 @@ listen("ffmpeg", ({ payload }) => { FF = payload; renderHome(); refreshPreview()
 const LIB = { text: "", game: "", filter: "all", merge: null }; // merge: clips elegidos para juntar, en orden
 
 async function loadClips() {
-  if (!clips.length) $("#clipGrid").replaceChildren(h("p.hint", {}, "Cargando clips…"));
+  if (!clips.length) $("#clipGrid").replaceChildren(h("p.hint", {}, T("Cargando clips…", "Loading clips…")));
   try { clips = await invoke("list_clips"); } catch (e) { fail(e); }
   renderClips();
 }
@@ -369,43 +378,43 @@ function renderClips() {
   const grid = $("#clipGrid");
   const games = [...new Set(clips.map((c) => c.game).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   if (!games.includes(LIB.game)) LIB.game = "";
-  $("#libGame").replaceChildren(h("option", { value: "" }, "Todos los juegos"), ...games.map((g) => h("option", { value: g }, g)));
+  $("#libGame").replaceChildren(h("option", { value: "" }, T("Todos los juegos", "All games")), ...games.map((g) => h("option", { value: g }, g)));
   $("#libGame").value = LIB.game;
   $("#libGame").hidden = !games.length;
   $$("#libFilter button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.filter === LIB.filter)));
   $("#libTools").hidden = !clips.length;
   $("#libMerge").disabled = clips.filter((c) => !c.image).length < 2;
-  $("#libMerge").title = $("#libMerge").disabled ? "Necesitas al menos dos clips" : "";
+  $("#libMerge").title = $("#libMerge").disabled ? T("Necesitas al menos dos clips", "You need at least two clips") : "";
   $("#mergeBar").hidden = !LIB.merge;
   if (LIB.merge) {
-    $("#mergeCount").textContent = LIB.merge.length ? `${LIB.merge.length} ${LIB.merge.length === 1 ? "clip elegido" : "clips elegidos"}` : "Elige los clips en el orden en que deben verse";
+    $("#mergeCount").textContent = LIB.merge.length ? `${LIB.merge.length} ${LIB.merge.length === 1 ? T("clip elegido", "clip chosen") : T("clips elegidos", "clips chosen")}` : T("Elige los clips en el orden en que deben verse", "Choose the clips in the order they should play");
     $("#mergeNext").disabled = LIB.merge.length < 2;
   }
   if (!clips.length) {
     $("#libCount").textContent = "";
-    grid.replaceChildren(h("div.empty", {}, h("strong", {}, "Aún no hay clips"),
-      h("p", {}, `Activa la grabación en segundo plano y pulsa ${S.hotkey} durante una partida. Tus clips aparecerán aquí.`),
-      h("button.btn.primary", { onclick: () => go("home") }, "Ir a Inicio")));
+    grid.replaceChildren(h("div.empty", {}, h("strong", {}, T("Aún no hay clips", "No clips yet")),
+      h("p", {}, T(`Activa la grabación en segundo plano y pulsa ${S.hotkey} durante una partida. Tus clips aparecerán aquí.`, `Turn on background recording and press ${S.hotkey} during a game. Your clips will appear here.`)),
+      h("button.btn.primary", { onclick: () => go("home") }, T("Ir a Inicio", "Go to Home"))));
     return;
   }
   const text = LIB.text.toLowerCase();
   const show = clips.filter((c) => (!LIB.merge || !c.image) && (!LIB.game || c.game === LIB.game) && (!text || `${c.name} ${c.game}`.toLowerCase().includes(text))
     && (LIB.filter === "all" || (LIB.filter === "fav" ? c.favorite : c.image === (LIB.filter === "image"))));
-  const total = `${show.length === clips.length ? "" : `${show.length} de `}${clips.length} ${clips.length === 1 ? "elemento" : "elementos"}`;
-  $("#libCount").textContent = `${total}, ${fmtSize(show.reduce((a, c) => a + c.size, 0))}${S.max_gb ? ` de ${S.max_gb} GB` : ""}`;
-  if (!show.length) return grid.replaceChildren(h("p.hint", {}, "Ningún clip coincide con esa búsqueda."));
+  const total = `${show.length === clips.length ? "" : T(`${show.length} de `, `${show.length} of `)}${clips.length} ${clips.length === 1 ? T("elemento", "item") : T("elementos", "items")}`;
+  $("#libCount").textContent = `${total}, ${fmtSize(show.reduce((a, c) => a + c.size, 0))}${S.max_gb ? T(` de ${S.max_gb} GB`, ` of ${S.max_gb} GB`) : ""}`;
+  if (!show.length) return grid.replaceChildren(h("p.hint", {}, T("Ningún clip coincide con esa búsqueda.", "No clip matches that search.")));
   grid.replaceChildren(...show.map((c) => {
     const at = LIB.merge ? LIB.merge.indexOf(c.path) : -1;
     return h("div.clip-wrap", {},
       h("button.clip" + (at >= 0 ? ".picked" : ""), {
-        "aria-label": `${c.name}, ${c.image ? "captura" : fmtDur(c.duration)}, ${fmtSize(c.size)}`, "aria-pressed": LIB.merge ? String(at >= 0) : null,
+        "aria-label": `${c.name}, ${c.image ? T("captura", "screenshot") : fmtDur(c.duration)}, ${fmtSize(c.size)}`, "aria-pressed": LIB.merge ? String(at >= 0) : null,
         onclick: () => {
           if (!LIB.merge) return openPlayer(c);
           if (at >= 0) LIB.merge.splice(at, 1); else LIB.merge.push(c.path);
           renderClips();
         },
       },
-        h("div.thumb", {}, c.thumb ? h("img", { src: convertFileSrc(c.thumb), alt: "", loading: "lazy" }) : null, h("span.dur", {}, c.image ? "Captura" : fmtDur(c.duration)), at >= 0 ? h("span.pick", {}, String(at + 1)) : null),
+        h("div.thumb", {}, c.thumb ? h("img", { src: convertFileSrc(c.thumb), alt: "", loading: "lazy" }) : null, h("span.dur", {}, c.image ? T("Captura", "Screenshot") : fmtDur(c.duration)), at >= 0 ? h("span.pick", {}, String(at + 1)) : null),
         h("div.clip-name", {}, c.name),
         h("div.clip-meta", {}, c.game ? h("span.clip-game", {}, c.game) : null, h("span", {}, fmtSize(c.size)), h("span", {}, fmtDate(c.modified)))),
       LIB.merge ? null : favButton(c, renderClips));
@@ -414,7 +423,7 @@ function renderClips() {
 
 function favButton(c, after) {
   const b = h("button.fav", {
-    "aria-pressed": String(!!c.favorite), "aria-label": c.favorite ? "Quitar de favoritos" : "Añadir a favoritos", title: c.favorite ? "Quitar de favoritos" : "Añadir a favoritos", html: ICON.star,
+    "aria-pressed": String(!!c.favorite), "aria-label": c.favorite ? T("Quitar de favoritos", "Remove from favorites") : T("Añadir a favoritos", "Add to favorites"), title: c.favorite ? T("Quitar de favoritos", "Remove from favorites") : T("Añadir a favoritos", "Add to favorites"), html: ICON.star,
     onclick: async () => {
       try { await invoke("set_clip_meta", { path: c.path, favorite: !c.favorite, game: c.game }); c.favorite = !c.favorite; after(); } catch (e) { fail(e); }
     },
@@ -438,18 +447,18 @@ function openMerge() {
   const move = (i, d) => { const [c] = order.splice(i, 1); order.splice(i + d, 0, c); draw(); };
   function draw() {
     list.replaceChildren(...order.map((c, i) => h("div.cell", {}, h("span.cell-label", {}, `${i + 1}. ${c.name}`, h("small", {}, fmtDur(c.duration))),
-      h("div.row", {}, h("button.icon-btn", { "aria-label": `Subir ${c.name}`, disabled: i === 0, onclick: () => move(i, -1), html: ICON.up }),
-        h("button.icon-btn", { "aria-label": `Bajar ${c.name}`, disabled: i === order.length - 1, onclick: () => move(i, 1), html: ICON.down })))));
+      h("div.row", {}, h("button.icon-btn", { "aria-label": T(`Subir ${c.name}`, `Move ${c.name} up`), disabled: i === 0, onclick: () => move(i, -1), html: ICON.up }),
+        h("button.icon-btn", { "aria-label": T(`Bajar ${c.name}`, `Move ${c.name} down`), disabled: i === order.length - 1, onclick: () => move(i, 1), html: ICON.down })))));
   }
   draw();
-  const tr = h("select", {}, [["fade", "Fundido"], ["fadeblack", "Fundido a negro"], ["slideleft", "Deslizar"], ["wipeleft", "Barrido"], ["none", "Corte directo"]].map(([v, l]) => h("option", { value: v }, l)));
-  showDialog(h("div.dlg", {}, h("h2", {}, "Juntar clips"), list, h("label.field", {}, h("span", {}, "Transición"), tr),
-    h("p.hint", {}, "Se crea un clip nuevo con el formato y la calidad de Ajustes. Los originales no se tocan."),
-    h("div.dlg-actions", {}, closeBtn("Cancelar"), h("button.btn.primary", {
+  const tr = h("select", {}, [["fade", T("Fundido", "Fade")], ["fadeblack", T("Fundido a negro", "Fade to black")], ["slideleft", T("Deslizar", "Slide")], ["wipeleft", T("Barrido", "Wipe")], ["none", T("Corte directo", "Straight cut")]].map(([v, l]) => h("option", { value: v }, l)));
+  showDialog(h("div.dlg", {}, h("h2", {}, T("Juntar clips", "Join clips")), list, h("label.field", {}, h("span", {}, T("Transición", "Transition")), tr),
+    h("p.hint", {}, T("Se crea un clip nuevo con el formato y la calidad de Ajustes. Los originales no se tocan.", "Creates a new clip with the format and quality from Settings. The originals aren't touched.")),
+    h("div.dlg-actions", {}, closeBtn(T("Cancelar", "Cancel")), h("button.btn.primary", {
       onclick: async () => {
         try { await invoke("merge_clips", { paths: order.map((c) => c.path), transition: tr.value }); LIB.merge = null; dlg.close(); renderClips(); } catch (e) { fail(e); }
       },
-    }, "Juntar"))));
+    }, T("Juntar", "Join")))));
 }
 
 const dlg = $("#dlg");
@@ -460,7 +469,7 @@ function showDialog(content, wide = false) {
 }
 dlg.addEventListener("close", () => { const v = $("video", dlg); if (v) v.pause(); });
 dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
-const closeBtn = (label = "Cerrar") => h("button.btn.ghost", { onclick: () => dlg.close() }, label);
+const closeBtn = (label = T("Cerrar", "Close")) => h("button.btn.ghost", { onclick: () => dlg.close() }, label);
 
 /** Deslizador con su valor. `show` convierte el número en texto. */
 function slider(value, min, max, step, onInput, show, label) {
@@ -476,11 +485,11 @@ function slider(value, min, max, step, onInput, show, label) {
 
 function openPlayer(c) {
   const media = c.image ? h("img", { src: convertFileSrc(c.path), alt: c.name })
-    : h("video", { src: convertFileSrc(c.path), controls: true, autoplay: true, "aria-label": `Reproducir ${c.name}` });
-  const videoErr = h("p.note.warn", { hidden: true }, "Este formato no se puede reproducir dentro de la app. Usa «Abrir en el reproductor».");
+    : h("video", { src: convertFileSrc(c.path), controls: true, autoplay: true, "aria-label": T(`Reproducir ${c.name}`, `Play ${c.name}`) });
+  const videoErr = h("p.note.warn", { hidden: true }, T("Este formato no se puede reproducir dentro de la app. Usa «Abrir en el reproductor».", "This format can't be played inside the app. Use \"Open in player\"."));
   media.addEventListener("error", () => (videoErr.hidden = false));
-  const name = h("input", { value: c.name, "aria-label": "Nombre del clip" });
-  const game = h("input", { value: c.game || "", placeholder: "Sin juego", maxlength: 60, list: "gameNames" });
+  const name = h("input", { value: c.name, "aria-label": T("Nombre del clip", "Clip name") });
+  const game = h("input", { value: c.game || "", placeholder: T("Sin juego", "No game"), maxlength: 60, list: "gameNames" });
   const form = h("form.stack", {
     onsubmit: async (e) => {
       e.preventDefault();
@@ -491,46 +500,46 @@ function openPlayer(c) {
           c.path = await invoke("rename_clip", { path: c.path, name: name.value });
           c.name = name.value.trim();
         }
-        toast("Cambios guardados.", "success");
+        toast(T("Cambios guardados.", "Changes saved."), "success");
         loadClips();
       } catch (err) { fail(err); }
     },
-  }, h("label.field", {}, h("span", {}, "Nombre"), name), h("label.field", {}, h("span", {}, "Juego"), game),
+  }, h("label.field", {}, h("span", {}, T("Nombre", "Name")), name), h("label.field", {}, h("span", {}, T("Juego", "Game")), game),
     h("datalist", { id: "gameNames" }, [...new Set([...S.games.map((g) => g.name), ...clips.map((x) => x.game)])].filter(Boolean).map((g) => h("option", { value: g }))),
-    h("button.btn", { type: "submit" }, "Guardar cambios"));
+    h("button.btn", { type: "submit" }, T("Guardar cambios", "Save changes")));
   const favSlot = h("div.fav-slot");
-  const drawFav = () => favSlot.replaceChildren(favButton(c, () => { drawFav(); renderClips(); }), h("span", {}, c.favorite ? "Favorito" : "Añadir a favoritos"));
+  const drawFav = () => favSlot.replaceChildren(favButton(c, () => { drawFav(); renderClips(); }), h("span", {}, c.favorite ? T("Favorito", "Favorite") : T("Añadir a favoritos", "Add to favorites")));
   drawFav();
   showDialog(h("div.player", {},
     h("div.player-media", {}, media),
     h("div.player-side", {},
       favSlot, form,
       h("dl", {},
-        c.image ? null : [h("dt", {}, "Duración"), h("dd", {}, fmtDur(c.duration))],
-        h("dt", {}, "Tamaño"), h("dd", {}, fmtSize(c.size)),
-        h("dt", {}, "Fecha"), h("dd", {}, fmtDate(c.modified)),
-        h("dt", {}, "Formato"), h("dd", {}, c.path.split(".").pop().toUpperCase())),
+        c.image ? null : [h("dt", {}, T("Duración", "Length")), h("dd", {}, fmtDur(c.duration))],
+        h("dt", {}, T("Tamaño", "Size")), h("dd", {}, fmtSize(c.size)),
+        h("dt", {}, T("Fecha", "Date")), h("dd", {}, fmtDate(c.modified)),
+        h("dt", {}, T("Formato", "Format")), h("dd", {}, c.path.split(".").pop().toUpperCase())),
       videoErr,
       h("div.stack", {},
-        c.image ? null : h("button.btn.primary", { onclick: () => openEditor(c) }, "Editar"),
-        h("button.btn" + (c.image ? ".primary" : ""), { onclick: () => shareDiscord(c) }, "Compartir en Discord"),
-        c.image ? null : h("button.btn", { onclick: () => openRecompress(c) }, "Volver a comprimir"),
-        h("button.btn", { onclick: () => invoke("reveal_clip", { path: c.path }).catch(fail) }, "Mostrar en la carpeta"),
-        h("button.btn", { onclick: () => invoke("open_clip", { path: c.path }).catch(fail) }, c.image ? "Abrir en otra app" : "Abrir en el reproductor"),
-        h("button.btn.danger", { onclick: () => confirmDelete(c) }, "Mover a la papelera")),
+        c.image ? null : h("button.btn.primary", { onclick: () => openEditor(c) }, T("Editar", "Edit")),
+        h("button.btn" + (c.image ? ".primary" : ""), { onclick: () => shareDiscord(c) }, T("Compartir en Discord", "Share on Discord")),
+        c.image ? null : h("button.btn", { onclick: () => openRecompress(c) }, T("Volver a comprimir", "Compress again")),
+        h("button.btn", { onclick: () => invoke("reveal_clip", { path: c.path }).catch(fail) }, T("Mostrar en la carpeta", "Show in folder")),
+        h("button.btn", { onclick: () => invoke("open_clip", { path: c.path }).catch(fail) }, c.image ? T("Abrir en otra app", "Open in another app") : T("Abrir en el reproductor", "Open in player")),
+        h("button.btn.danger", { onclick: () => confirmDelete(c) }, T("Mover a la papelera", "Move to Recycle Bin"))),
       closeBtn())), true);
 }
 
 function confirmDelete(c) {
   showDialog(h("div.dlg", {},
-    h("h2", {}, "¿Mover a la papelera?"),
-    h("p", {}, `«${c.name}» irá a la Papelera de reciclaje de Windows. Podrás restaurarlo desde allí.`),
-    h("div.dlg-actions", {}, closeBtn("Cancelar"), h("button.btn.primary", {
+    h("h2", {}, T("¿Mover a la papelera?", "Move to Recycle Bin?")),
+    h("p", {}, T(`«${c.name}» irá a la Papelera de reciclaje de Windows. Podrás restaurarlo desde allí.`, `"${c.name}" will go to the Windows Recycle Bin. You can restore it from there.`)),
+    h("div.dlg-actions", {}, closeBtn(T("Cancelar", "Cancel")), h("button.btn.primary", {
       onclick: async () => {
-        try { await invoke("delete_clip", { path: c.path }); dlg.close(); toast("Clip movido a la papelera.", "success"); loadClips(); }
+        try { await invoke("delete_clip", { path: c.path }); dlg.close(); toast(T("Clip movido a la papelera.", "Clip moved to the Recycle Bin."), "success"); loadClips(); }
         catch (e) { fail(e); }
       },
-    }, "Mover a la papelera"))));
+    }, T("Mover a la papelera", "Move to Recycle Bin")))));
 }
 
 /* ---------------- juegos ---------------- */
@@ -547,19 +556,19 @@ function openGame(g) {
   };
   const vol = (key, label) => h("div.cell", {}, h("span.cell-label", {}, label), slider(v[key] * 100, 0, 200, 5, (x) => (v[key] = x / 100), (x) => `${x}%`, label));
   const own = h("div.card.list", {},
-    pick("buffer_seconds", "Guardar los últimos", [[15, "15 s"], [30, "30 s"], [60, "1 min"], [120, "2 min"], [300, "5 min"]]),
-    pick("resolution", "Resolución", [[0, "Nativa"], [1440, "1440p"], [1080, "1080p"], [720, "720p"], [480, "480p"]]),
+    pick("buffer_seconds", T("Guardar los últimos", "Save the last"), [[15, "15 s"], [30, "30 s"], [60, "1 min"], [120, "2 min"], [300, "5 min"]]),
+    pick("resolution", T("Resolución", "Resolution"), [[0, T("Nativa", "Native")], [1440, "1440p"], [1080, "1080p"], [720, "720p"], [480, "480p"]]),
     pick("fps", "FPS", [[30, "30"], [60, "60"], [120, "120"]]),
-    pick("quality", "Calidad", [["high", "Alta"], ["medium", "Media"], ["low", "Baja"]], false),
-    vol("system_volume", "Sistema y juego"), vol("mic_volume", "Micrófono"));
+    pick("quality", T("Calidad", "Quality"), [["high", T("Alta", "High")], ["medium", T("Media", "Medium")], ["low", T("Baja", "Low")]], false),
+    vol("system_volume", T("Sistema y juego", "System and game")), vol("mic_volume", T("Micrófono", "Microphone")));
   own.hidden = !v.custom;
   const name = h("input", { value: g.name, maxlength: 60 });
-  const custom = h("button.switch", { role: "switch", "aria-checked": String(v.custom), "aria-label": "Usar ajustes propios", onclick: () => { v.custom = !v.custom; custom.setAttribute("aria-checked", String(v.custom)); own.hidden = !v.custom; } }, h("span"));
+  const custom = h("button.switch", { role: "switch", "aria-checked": String(v.custom), "aria-label": T("Usar ajustes propios", "Use its own settings"), onclick: () => { v.custom = !v.custom; custom.setAttribute("aria-checked", String(v.custom)); own.hidden = !v.custom; } }, h("span"));
   showDialog(h("div.dlg", {}, h("h2", {}, g.name),
-    h("div.card.list", {}, h("label.cell", {}, h("span.cell-label", {}, "Nombre"), name), h("div.cell", {}, h("span.cell-label", {}, "Usar ajustes propios"), custom)), own,
-    h("p.hint", {}, `Programa: ${g.exe}. Si lo quitas y es de una tienda conocida, volverá a la lista al abrirlo; para no grabarlo, apaga su interruptor.`),
-    h("div.dlg-actions", {}, h("button.btn.danger", { onclick: async () => { await saveSettings({ games: S.games.filter((x) => x.exe !== g.exe) }); dlg.close(); } }, "Quitar de la lista"), closeBtn("Cancelar"),
-      h("button.btn.primary", { onclick: async () => { await saveGame(g.exe, { ...v, name: name.value.trim() || g.name }); dlg.close(); } }, "Guardar"))));
+    h("div.card.list", {}, h("label.cell", {}, h("span.cell-label", {}, T("Nombre", "Name")), name), h("div.cell", {}, h("span.cell-label", {}, T("Usar ajustes propios", "Use its own settings")), custom)), own,
+    h("p.hint", {}, T(`Programa: ${g.exe}. Si lo quitas y es de una tienda conocida, volverá a la lista al abrirlo; para no grabarlo, apaga su interruptor.`, `Program: ${g.exe}. If you remove it and it comes from a known store, it will return to the list when you open it; to stop recording it, turn off its switch.`)),
+    h("div.dlg-actions", {}, h("button.btn.danger", { onclick: async () => { await saveSettings({ games: S.games.filter((x) => x.exe !== g.exe) }); dlg.close(); } }, T("Quitar de la lista", "Remove from list")), closeBtn(T("Cancelar", "Cancel")),
+      h("button.btn.primary", { onclick: async () => { await saveGame(g.exe, { ...v, name: name.value.trim() || g.name }); dlg.close(); } }, T("Guardar", "Save")))));
 }
 
 $("#gameAdd").addEventListener("click", async () => {
@@ -570,38 +579,38 @@ $("#gameAdd").addEventListener("click", async () => {
     await saveSettings({ games: [...S.games, { exe: w.exe, name: w.title.slice(0, 60), enabled: true, custom: false, buffer_seconds: S.buffer_seconds, resolution: S.resolution, fps: S.fps, quality: S.quality, system_volume: S.system_audio.volume, mic_volume: S.mic.volume }] });
     dlg.close();
   };
-  showDialog(h("div.dlg", {}, h("h2", {}, "Añadir juego"),
-    h("p.hint", {}, open.length ? "Elige la ventana del juego. Tiene que estar abierto." : "Abre el juego y vuelve a intentarlo."),
+  showDialog(h("div.dlg", {}, h("h2", {}, T("Añadir juego", "Add game")),
+    h("p.hint", {}, open.length ? T("Elige la ventana del juego. Tiene que estar abierto.", "Choose the game window. The game has to be open.") : T("Abre el juego y vuelve a intentarlo.", "Open the game and try again.")),
     h("div.card.list.scroll", {}, open.map((w) => h("button.cell.choice", { onclick: () => add(w) }, h("span", {}, h("strong", {}, w.title), h("small", {}, w.exe))))),
-    h("div.dlg-actions", {}, closeBtn("Cancelar"))));
+    h("div.dlg-actions", {}, closeBtn(T("Cancelar", "Cancel")))));
 });
 
 /* ---------------- canales de Discord ---------------- */
 $("#hookAdd").addEventListener("click", () => {
   const name = h("input", { placeholder: "clips", maxlength: 40, required: true });
   const url = h("input", { type: "password", placeholder: "https://discord.com/api/webhooks/…", autocomplete: "off", required: true });
-  const go = h("button.btn.primary", { type: "submit" }, "Añadir canal");
+  const go = h("button.btn.primary", { type: "submit" }, T("Añadir canal", "Add channel"));
   showDialog(h("form.dlg", {
     onsubmit: async (e) => {
       e.preventDefault();
       go.disabled = true;
-      try { await invoke("add_webhook", { name: name.value, url: url.value }); dlg.close(); toast("Canal añadido.", "success"); }
+      try { await invoke("add_webhook", { name: name.value, url: url.value }); dlg.close(); toast(T("Canal añadido.", "Channel added."), "success"); }
       catch (err) { fail(err); go.disabled = false; }
     },
-  }, h("h2", {}, "Añadir canal de Discord"),
-    h("p.hint", {}, "En Discord: Editar canal, Integraciones, Webhooks, Nuevo webhook, Copiar URL del webhook. Quien tenga esa dirección puede publicar en el canal: no la compartas."),
-    h("label.field", {}, h("span", {}, "Nombre del canal"), name), h("label.field", {}, h("span", {}, "URL del webhook"), url),
-    h("div.dlg-actions", {}, h("button.btn.ghost", { type: "button", onclick: () => dlg.close() }, "Cancelar"), go)));
+  }, h("h2", {}, T("Añadir canal de Discord", "Add Discord channel")),
+    h("p.hint", {}, T("En Discord: Editar canal, Integraciones, Webhooks, Nuevo webhook, Copiar URL del webhook. Quien tenga esa dirección puede publicar en el canal: no la compartas.", "In Discord: Edit Channel, Integrations, Webhooks, New Webhook, Copy Webhook URL. Anyone with that address can post in the channel: don't share it.")),
+    h("label.field", {}, h("span", {}, T("Nombre del canal", "Channel name")), name), h("label.field", {}, h("span", {}, T("URL del webhook", "Webhook URL")), url),
+    h("div.dlg-actions", {}, h("button.btn.ghost", { type: "button", onclick: () => dlg.close() }, T("Cancelar", "Cancel")), go)));
 });
 
 /** Botones para publicar en los canales guardados. `path` = adjuntar el archivo; si no, solo el mensaje. */
 function channelButtons(message, path = null) {
   return S.webhooks.map((n) => {
-    const label = `Enviar a ${n}`;
+    const label = T(`Enviar a ${n}`, `Send to ${n}`);
     const b = h("button.btn", {
       onclick: async () => {
-        b.disabled = true; b.textContent = "Enviando…";
-        try { await invoke("send_webhook", { name: n, message, path }); b.textContent = `Enviado a ${n}`; toast(`Enviado a ${n}.`, "success"); }
+        b.disabled = true; b.textContent = T("Enviando…", "Sending…");
+        try { await invoke("send_webhook", { name: n, message, path }); b.textContent = T(`Enviado a ${n}`, `Sent to ${n}`); toast(T(`Enviado a ${n}.`, `Sent to ${n}.`), "success"); }
         catch (e) { fail(e); b.disabled = false; b.textContent = label; }
       },
     }, label);
@@ -620,8 +629,8 @@ function openRecompress(c, preset = null, onDone = null) {
   };
   const target = h("input", { type: "number", min: 0, step: 1, value: spec.target_mb });
   target.addEventListener("input", () => { spec.target_mb = Number(target.value) || 0; estimate(); });
-  const est = h("div.note", {}, "Calculando…");
-  const go = h("button.btn.primary", {}, "Comprimir");
+  const est = h("div.note", {}, T("Calculando…", "Calculating…"));
+  const go = h("button.btn.primary", {}, T("Comprimir", "Compress"));
   let seq = 0;
   async function estimate() {
     const my = ++seq;
@@ -629,7 +638,7 @@ function openRecompress(c, preset = null, onDone = null) {
       const p = await invoke("estimate", { path: c.path, spec });
       if (my !== seq) return;
       est.className = p.notes.length ? "note warn" : "note";
-      est.replaceChildren(h("div", {}, `Resultado: ${p.height}p a ${p.fps} FPS, ${p.video_kbps ? "unos" : "aprox."} ${p.estimate_mb.toFixed(1).replace(".", ",")} MB (ahora pesa ${fmtSize(c.size)}).`), ...p.notes.map((n) => h("div", {}, n)));
+      est.replaceChildren(h("div", {}, T(`Resultado: ${p.height}p a ${p.fps} FPS, ${p.video_kbps ? "unos" : "aprox."} ${p.estimate_mb.toFixed(1).replace(".", DEC)} MB (ahora pesa ${fmtSize(c.size)}).`, `Result: ${p.height}p at ${p.fps} FPS, about ${p.estimate_mb.toFixed(1)} MB (now it's ${fmtSize(c.size)}).`)), ...p.notes.map((n) => h("div", {}, n)));
       go.disabled = false;
     } catch (e) {
       if (my !== seq) return;
@@ -646,16 +655,16 @@ function openRecompress(c, preset = null, onDone = null) {
     } catch (e) { fail(e); }
   });
   showDialog(h("div.dlg", {},
-    h("h2", {}, "Volver a comprimir"),
-    h("p.hint", {}, "Se crea una copia nueva; el clip original no se toca."),
+    h("h2", {}, T("Volver a comprimir", "Compress again")),
+    h("p.hint", {}, T("Se crea una copia nueva; el clip original no se toca.", "Creates a new copy; the original clip isn't touched.")),
     h("div.grid2", {},
-      h("label.field", {}, h("span", {}, "Resolución"), sel("height", [[0, "Igual que el original"], [1440, "1440p"], [1080, "1080p"], [720, "720p"], [480, "480p"]])),
+      h("label.field", {}, h("span", {}, T("Resolución", "Resolution")), sel("height", [[0, T("Igual que el original", "Same as the original")], [1440, "1440p"], [1080, "1080p"], [720, "720p"], [480, "480p"]])),
       h("label.field", {}, h("span", {}, "FPS"), sel("fps", [[30, "30"], [60, "60"], [120, "120"]])),
-      h("label.field", {}, h("span", {}, "Formato"), sel("format", [["mp4_h264", "MP4 (H.264)"], ["mp4_hevc", "MP4 (H.265)"], ["webm_vp9", "WebM (VP9)"]])),
-      h("label.field", {}, h("span", {}, "Calidad"), sel("quality", [["high", "Alta"], ["medium", "Media"], ["low", "Baja"]])),
-      h("label.field", {}, h("span", {}, "Tamaño máximo (MB, 0 = sin límite)"), target)),
+      h("label.field", {}, h("span", {}, T("Formato", "Format")), sel("format", [["mp4_h264", "MP4 (H.264)"], ["mp4_hevc", "MP4 (H.265)"], ["webm_vp9", "WebM (VP9)"]])),
+      h("label.field", {}, h("span", {}, T("Calidad", "Quality")), sel("quality", [["high", T("Alta", "High")], ["medium", T("Media", "Medium")], ["low", T("Baja", "Low")]])),
+      h("label.field", {}, h("span", {}, T("Tamaño máximo (MB, 0 = sin límite)", "Maximum size (MB, 0 = no limit)")), target)),
     est,
-    h("div.dlg-actions", {}, closeBtn("Cancelar"), go)));
+    h("div.dlg-actions", {}, closeBtn(T("Cancelar", "Cancel")), go)));
   estimate();
 }
 
@@ -664,25 +673,25 @@ async function copyAndOpenDiscord(c) {
   try { await invoke("copy_clip_file", { path: c.path }); } catch (e) { return fail(e); }
   try {
     await invoke("open_discord");
-    toast("Archivo copiado y Discord abierto. Entra en el chat y pulsa Ctrl+V para adjuntarlo.", "success");
+    toast(T("Archivo copiado y Discord abierto. Entra en el chat y pulsa Ctrl+V para adjuntarlo.", "File copied and Discord opened. Go to the chat and press Ctrl+V to attach it."), "success");
   } catch (e) {
-    toast(`Archivo copiado. ${errText(e)}`, "info");
+    toast(T(`Archivo copiado. ${errText(e)}`, `File copied. ${errText(e)}`), "info");
   }
 }
 
 function shareDiscord(c) {
   const limitMb = S.discord_limit_mb;
   const fits = c.size <= limitMb * MiB;
-  const copyFile = () => invoke("copy_clip_file", { path: c.path }).then(() => toast("Archivo copiado. Pégalo con Ctrl+V donde quieras compartirlo.", "success"), fail);
-  const copyPath = () => invoke("copy_text", { text: c.path }).then(() => toast("Ruta copiada.", "success"), fail);
+  const copyFile = () => invoke("copy_clip_file", { path: c.path }).then(() => toast(T("Archivo copiado. Pégalo con Ctrl+V donde quieras compartirlo.", "File copied. Paste it with Ctrl+V wherever you want to share it."), "success"), fail);
+  const copyPath = () => invoke("copy_text", { text: c.path }).then(() => toast(T("Ruta copiada.", "Path copied."), "success"), fail);
 
   if (fits) {
     return showDialog(h("div.dlg", {},
-      h("h2", {}, "Listo para Discord"),
-      h("p", {}, `Pesa ${fmtSize(c.size)}, por debajo de tu límite de ${limitMb} MB. Copia el archivo y pégalo con Ctrl+V en cualquier chat de Discord${S.webhooks.length ? ", o envíalo a uno de tus canales" : ""}.`),
+      h("h2", {}, T("Listo para Discord", "Ready for Discord")),
+      h("p", {}, T(`Pesa ${fmtSize(c.size)}, por debajo de tu límite de ${limitMb} MB. Copia el archivo y pégalo con Ctrl+V en cualquier chat de Discord${S.webhooks.length ? ", o envíalo a uno de tus canales" : ""}.`, `It's ${fmtSize(c.size)}, under your ${limitMb} MB limit. Copy the file and paste it with Ctrl+V in any Discord chat${S.webhooks.length ? ", or send it to one of your channels" : ""}.`)),
       S.webhooks.length ? h("div.stack", {}, channelButtons(c.name, c.path)) : null,
-      h("div.dlg-actions", {}, h("button.btn.ghost", { onclick: copyPath }, "Copiar ruta"), h("button.btn", { onclick: copyFile }, "Copiar solo el archivo"),
-        h("button.btn.primary", { onclick: () => { dlg.close(); copyAndOpenDiscord(c); } }, "Copiar archivo y abrir Discord"))));
+      h("div.dlg-actions", {}, h("button.btn.ghost", { onclick: copyPath }, T("Copiar ruta", "Copy path")), h("button.btn", { onclick: copyFile }, T("Copiar solo el archivo", "Copy file only")),
+        h("button.btn.primary", { onclick: () => { dlg.close(); copyAndOpenDiscord(c); } }, T("Copiar archivo y abrir Discord", "Copy file and open Discord")))));
   }
 
   const up = S.uploader;
@@ -692,39 +701,39 @@ function shareDiscord(c) {
   const uploadBtn = h("button.btn", {
     onclick: async () => {
       uploadBtn.disabled = true;
-      uploadBtn.textContent = "Subiendo…";
-      result.replaceChildren(h("p.hint", {}, `Enviando ${fmtSize(c.size)} a ${host}…`));
+      uploadBtn.textContent = T("Subiendo…", "Uploading…");
+      result.replaceChildren(h("p.hint", {}, T(`Enviando ${fmtSize(c.size)} a ${host}…`, `Sending ${fmtSize(c.size)} to ${host}…`)));
       try {
         const url = await invoke("upload_clip", { path: c.path });
-        const box = h("input", { value: url, readonly: true, "aria-label": "Enlace del clip" });
-        result.replaceChildren(h("p", {}, `Subido a ${up.name || host}. Este es el enlace que devolvió el proveedor:`),
-          h("div.link-box", {}, box, h("button.btn.primary", { onclick: () => invoke("copy_text", { text: url }).then(() => toast("Enlace copiado. Pégalo en Discord.", "success"), fail) }, "Copiar enlace")), ...channelButtons(`${c.name}: ${url}`));
-        uploadBtn.textContent = "Subido";
+        const box = h("input", { value: url, readonly: true, "aria-label": T("Enlace del clip", "Clip link") });
+        result.replaceChildren(h("p", {}, T(`Subido a ${up.name || host}. Este es el enlace que devolvió el proveedor:`, `Uploaded to ${up.name || host}. This is the link the provider returned:`)),
+          h("div.link-box", {}, box, h("button.btn.primary", { onclick: () => invoke("copy_text", { text: url }).then(() => toast(T("Enlace copiado. Pégalo en Discord.", "Link copied. Paste it into Discord."), "success"), fail) }, T("Copiar enlace", "Copy link"))), ...channelButtons(`${c.name}: ${url}`));
+        uploadBtn.textContent = T("Subido", "Uploaded");
       } catch (e) {
         result.replaceChildren(h("p.note.warn", {}, errText(e)));
         uploadBtn.disabled = false;
-        uploadBtn.textContent = `Reintentar subida`;
+        uploadBtn.textContent = T(`Reintentar subida`, `Try uploading again`);
       }
     },
-  }, `Subir a ${up.name || host} y obtener enlace`);
+  }, T(`Subir a ${up.name || host} y obtener enlace`, `Upload to ${up.name || host} and get a link`));
 
   showDialog(h("div.dlg", {},
-    h("h2", {}, "Demasiado grande para Discord"),
-    h("p", {}, `Pesa ${fmtSize(c.size)} y tu límite es ${limitMb} MB. Puedes comprimir una copia que quepa o compartir un enlace.`),
+    h("h2", {}, T("Demasiado grande para Discord", "Too large for Discord")),
+    h("p", {}, T(`Pesa ${fmtSize(c.size)} y tu límite es ${limitMb} MB. Puedes comprimir una copia que quepa o compartir un enlace.`, `It's ${fmtSize(c.size)} and your limit is ${limitMb} MB. You can compress a copy that fits or share a link.`)),
     h("div.stack", {},
-      h("button.btn.primary", { onclick: () => openRecompress(c, { height: S.resolution, fps: S.fps, format: "mp4_h264", quality: "medium", target_mb: limitMb }, (nc) => shareDiscord({ ...nc, name: nc.path.split(/[\\/]/).pop(), modified: Date.now() / 1000 })) }, `Comprimir una copia de menos de ${limitMb} MB`),
+      h("button.btn.primary", { onclick: () => openRecompress(c, { height: S.resolution, fps: S.fps, format: "mp4_h264", quality: "medium", target_mb: limitMb }, (nc) => shareDiscord({ ...nc, name: nc.path.split(/[\\/]/).pop(), modified: Date.now() / 1000 })) }, T(`Comprimir una copia de menos de ${limitMb} MB`, `Compress a copy under ${limitMb} MB`)),
       configured ? uploadBtn : null),
     configured
-      ? h("p.hint", {}, `La subida va a ${host} solo cuando pulses el botón.`)
-      : h("div.note", {}, h("div", {}, "Para compartir un enlace necesitas configurar un proveedor de subida (tu propio servidor o un servicio compatible) en Ajustes › Compartir."),
-          h("div.row", { style: "margin-top:8px" }, h("button.btn", { onclick: () => { dlg.close(); go("settings"); $("#sUp").scrollIntoView(); } }, "Configurar proveedor"))),
+      ? h("p.hint", {}, T(`La subida va a ${host} solo cuando pulses el botón.`, `It's uploaded to ${host} only when you press the button. Anyone with the link can see it.`))
+      : h("div.note", {}, h("div", {}, T("Para compartir un enlace necesitas configurar un proveedor de subida (tu propio servidor o un servicio compatible) en Ajustes › Compartir.", "To share a link you need to set up an upload provider (your own server or a compatible service) in Settings › Sharing.")),
+          h("div.row", { style: "margin-top:8px" }, h("button.btn", { onclick: () => { dlg.close(); go("settings"); $("#sUp").scrollIntoView(); } }, T("Configurar proveedor", "Set up provider")))),
     result,
-    h("div.dlg-actions", {}, h("button.btn.ghost", { onclick: copyPath }, "Copiar ruta"), h("button.btn.ghost", { onclick: copyFile }, "Copiar archivo para otra app"), closeBtn())));
+    h("div.dlg-actions", {}, h("button.btn.ghost", { onclick: copyPath }, T("Copiar ruta", "Copy path")), h("button.btn.ghost", { onclick: copyFile }, T("Copiar archivo para otra app", "Copy file for another app")), closeBtn())));
 }
 
 /* ---------------- pantalla de ajustes ---------------- */
-const HOTKEYS = [["main", "Guardar clip"], ["save:15", "Guardar los últimos 15 s"], ["save:30", "Guardar los últimos 30 s"], ["save:120", "Guardar los últimos 2 min"],
-  ["record", "Grabar clip o parar"], ["marker", "Marcar jugada"], ["shot", "Captura de pantalla"], ["mic", "Silenciar micrófono"]];
+const HOTKEYS = [["main", T("Guardar clip", "Save clip")], ["save:15", T("Guardar los últimos 15 s", "Save the last 15 s")], ["save:30", T("Guardar los últimos 30 s", "Save the last 30 s")], ["save:120", T("Guardar los últimos 2 min", "Save the last 2 min")],
+  ["record", T("Grabar clip o parar", "Record clip or stop")], ["marker", T("Marcar jugada", "Mark moment")], ["shot", T("Captura de pantalla", "Screenshot")], ["mic", T("Silenciar micrófono", "Mute microphone")]];
 let listening = false; // mientras se espera una tecla no se repinta la lista
 
 function renderSettings() {
@@ -733,19 +742,19 @@ function renderSettings() {
   if (!listening) $("#hotkeyList").replaceChildren(...HOTKEYS.map(([action, label]) => {
     const key = action === "main" ? S.hotkey : S.hotkeys[action];
     const save = (k) => saveSettings(action === "main" ? { hotkey: k } : { hotkeys: { ...S.hotkeys, [action]: k } });
-    const btn = h("button.btn.ghost.small", { "aria-label": `Cambiar tecla: ${label}`, onclick: () => listenKey(btn, save) }, key ? "Cambiar" : "Asignar");
+    const btn = h("button.btn.ghost.small", { "aria-label": T(`Cambiar tecla: ${label}`, `Change shortcut: ${label}`), onclick: () => listenKey(btn, save) }, key ? T("Cambiar", "Change") : T("Asignar", "Set"));
     return h("div.cell", {}, h("span.cell-label", {}, label), h("div.row", {}, key ? h("kbd", {}, key) : null,
-      key && action !== "main" ? h("button.btn.ghost.small", { "aria-label": `Quitar tecla: ${label}`, onclick: () => save("") }, "Quitar") : null, btn));
+      key && action !== "main" ? h("button.btn.ghost.small", { "aria-label": T(`Quitar tecla: ${label}`, `Remove shortcut: ${label}`), onclick: () => save("") }, T("Quitar", "Remove")) : null, btn));
   }));
   $("#hotkeyWarn").textContent = (ST?.hotkey_errors || []).join(" ");
   $("#gameList").replaceChildren(...(S.games.length ? S.games.map((g) => h("div.cell", {},
-    h("span.cell-label", {}, g.name, h("small", {}, g.custom ? `Ajustes propios: ${fmtSecs(g.buffer_seconds)}, ${g.resolution ? g.resolution + "p" : "nativa"}, ${g.fps} FPS` : "Ajustes generales")),
-    h("div.row", {}, h("button.btn.ghost.small", { onclick: () => openGame(g), "aria-label": `Ajustes de ${g.name}` }, "Ajustar"),
-      h("button.switch", { role: "switch", "aria-checked": String(g.enabled), "aria-label": `Grabar ${g.name} automáticamente`, onclick: () => saveGame(g.exe, { enabled: !g.enabled }) }, h("span")))))
-    : [h("p.cell.muted", {}, "Aún no hay juegos. Abre uno o añádelo tú.")]));
+    h("span.cell-label", {}, g.name, h("small", {}, g.custom ? T(`Ajustes propios: ${fmtSecs(g.buffer_seconds)}, ${g.resolution ? g.resolution + "p" : "nativa"}, ${g.fps} FPS`, `Its own settings: ${fmtSecs(g.buffer_seconds)}, ${g.resolution ? g.resolution + "p" : "native"}, ${g.fps} FPS`) : T("Ajustes generales", "General settings"))),
+    h("div.row", {}, h("button.btn.ghost.small", { onclick: () => openGame(g), "aria-label": T(`Ajustes de ${g.name}`, `${g.name} settings`) }, T("Ajustar", "Adjust")),
+      h("button.switch", { role: "switch", "aria-checked": String(g.enabled), "aria-label": T(`Grabar ${g.name} automáticamente`, `Record ${g.name} automatically`), onclick: () => saveGame(g.exe, { enabled: !g.enabled }) }, h("span")))))
+    : [h("p.cell.muted", {}, T("Aún no hay juegos. Abre uno o añádelo tú.", "No games yet. Open one or add it yourself."))]));
   $("#hookList").replaceChildren(...(S.webhooks.length ? S.webhooks.map((n) => h("div.cell", {}, h("span.cell-label", {}, n),
-    h("button.btn.ghost.small", { "aria-label": `Quitar canal ${n}`, onclick: () => invoke("remove_webhook", { name: n }).then(() => toast("Canal quitado.", "success"), fail) }, "Quitar")))
-    : [h("p.cell.muted", {}, "Aún no hay canales.")]));
+    h("button.btn.ghost.small", { "aria-label": T(`Quitar canal ${n}`, `Remove channel ${n}`), onclick: () => invoke("remove_webhook", { name: n }).then(() => toast(T("Canal quitado.", "Channel removed."), "success"), fail) }, T("Quitar", "Remove"))))
+    : [h("p.cell.muted", {}, T("Aún no hay canales.", "No channels yet."))]));
   if (document.activeElement !== $("#maxGb")) $("#maxGb").value = S.max_gb;
   $$("#profiles button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.profile === S.profile)));
   $$("[data-key]").forEach((i) => (i.value = String(S[i.dataset.key])));
@@ -754,26 +763,33 @@ function renderSettings() {
     sel.replaceChildren(h("option", { value: "" }, label), ...names.map((n) => h("option", { value: n }, n)));
     sel.value = cur;
   };
-  devSel($("#devOut"), SRC.outputs, S.system_audio.device, "Salida predeterminada de Windows");
-  devSel($("#devIn"), SRC.inputs, S.mic.device, "Micrófono predeterminado de Windows");
+  devSel($("#devOut"), SRC.outputs, S.system_audio.device, T("Salida predeterminada de Windows", "Windows default output"));
+  devSel($("#devIn"), SRC.inputs, S.mic.device, T("Micrófono predeterminado de Windows", "Windows default microphone"));
   $("#outDir").textContent = S.output_dir;
   $("#discordLimit").value = S.discord_limit_mb;
   $("#autoShare").setAttribute("aria-checked", String(!!S.auto_share));
   $$("[data-preset]").forEach((b) => b.setAttribute("aria-checked", String(UPLOAD_PRESETS[b.dataset.preset].endpoint === S.uploader.endpoint)));
   $$("[data-up]").forEach((i) => { if (document.activeElement !== i) i.value = S.uploader[i.dataset.up] || ""; });
-  $("#tokenState").textContent = tokenSet ? "Hay un token guardado en el Administrador de credenciales de Windows. Deja el campo vacío y pulsa «Guardar token» para borrarlo." : "No hay token guardado. Solo hace falta si tu proveedor lo pide.";
+  $("#tokenState").textContent = tokenSet ? T("Hay un token guardado en el Administrador de credenciales de Windows. Deja el campo vacío y pulsa «Guardar token» para borrarlo.", "A token is saved in Windows Credential Manager. Leave the field empty and press \"Save token\" to delete it.") : T("No hay token guardado. Solo hace falta si tu proveedor lo pide.", "No token saved. You only need one if your provider asks for it.");
   $("#ffPath").value = S.ffmpeg_path;
+  $("#ffInstall").hidden = !FF || FF.ok;
+  $("#ffInstall").disabled = installing;
+  $("#ffInstall").textContent = installing ? T("Instalando…", "Installing…") : T("Instalar FFmpeg", "Install FFmpeg");
+  $("#gameWindowFoot").classList.toggle("warn", !!FF?.ok && !FF.info.has_gfxcapture);
+  if (FF?.ok && !FF.info.has_gfxcapture) $("#gameWindowFoot").textContent = T("Tu FFmpeg es anterior a la versión 8.1 y no puede grabar solo una ventana: de los juegos se graba toda la pantalla.", "Your FFmpeg is older than version 8.1 and can't record a single window: games are recorded with their whole display.");
+  $("#language").value = S.language;
+  $("#appVersion").textContent = `ClipThat ${version}`;
   const f = $("#ffStatus");
   if (FF?.ok) {
     const i = FF.info;
-    const enc = { h264_nvenc: "NVIDIA NVENC", h264_amf: "AMD AMF", h264_qsv: "Intel Quick Sync", libx264: "procesador (x264), no se detectó codificación por GPU" }[i.live_encoder];
+    const enc = { h264_nvenc: "NVIDIA NVENC", h264_amf: "AMD AMF", h264_qsv: "Intel Quick Sync", libx264: T("procesador (x264), no se detectó codificación por GPU", "processor (x264), no GPU encoding found") }[i.live_encoder];
     f.replaceChildren(
-      h("div", {}, h("span.ok", {}, "FFmpeg disponible. "), i.version),
-      h("div.hint", {}, `Ubicación: ${i.ffmpeg}`),
-      h("div.hint", {}, `Codificación en vivo: ${enc}. Captura por GPU (Desktop Duplication): ${i.has_ddagrab ? "sí" : "no, se usa GDI"}. H.265: ${i.has_x265 ? "sí" : "no"}. VP9: ${i.has_vp9 ? "sí" : "no"}.`));
+      h("div", {}, h("span.ok", {}, T("FFmpeg disponible. ", "FFmpeg is available. ")), i.version),
+      h("div.hint", {}, T(`Ubicación: ${i.ffmpeg}`, `Location: ${i.ffmpeg}`)),
+      h("div.hint", {}, T(`Codificación en vivo: ${enc}. Captura por GPU (Desktop Duplication): ${i.has_ddagrab ? "sí" : "no, se usa GDI"}. H.265: ${i.has_x265 ? "sí" : "no"}. VP9: ${i.has_vp9 ? "sí" : "no"}.`, `Live encoding: ${enc}. GPU capture (Desktop Duplication): ${i.has_ddagrab ? "yes" : "no, GDI is used"}. H.265: ${i.has_x265 ? "yes" : "no"}. VP9: ${i.has_vp9 ? "yes" : "no"}.`)));
   } else {
-    f.replaceChildren(h("div", {}, h("span.bad", {}, "FFmpeg no disponible. "), FF?.error || "Comprobando…"),
-      h("div.hint", {}, "Instálalo con «winget install Gyan.FFmpeg» en PowerShell, o descarga una compilación completa y elige ffmpeg.exe aquí."));
+    f.replaceChildren(h("div", {}, h("span.bad", {}, T("FFmpeg no disponible. ", "FFmpeg isn't available. ")), FF?.error || T("Comprobando…", "Checking…")),
+      h("div.hint", {}, T("El botón lo instala con winget, el gestor de paquetes de Windows. También puedes descargar una compilación completa y elegir ffmpeg.exe aquí.", "The button installs it with winget, the Windows package manager. You can also download a full build and choose ffmpeg.exe here.")));
   }
 }
 
@@ -801,7 +817,7 @@ const UPLOAD_PRESETS = {
 };
 $$("[data-preset]").forEach((b) => b.addEventListener("click", async () => {
   await saveSettings({ uploader: { ...UPLOAD_PRESETS[b.dataset.preset] } });
-  toast(`Proveedor: ${S.uploader.name}.`, "success");
+  toast(T(`Proveedor: ${S.uploader.name}.`, `Provider: ${S.uploader.name}.`), "success");
 }));
 $("#maxGb").addEventListener("change", (e) => saveSettings({ max_gb: Math.max(0, Number(e.target.value) || 0) }));
 $("#autoShare").addEventListener("click", () => saveSettings({ auto_share: !S.auto_share }));
@@ -809,24 +825,56 @@ $("#uploaderSave").addEventListener("click", async () => {
   const up = { ...S.uploader };
   $$("[data-up]").forEach((i) => (up[i.dataset.up] = i.value.trim()));
   await saveSettings({ uploader: up });
-  if (S.uploader.endpoint === up.endpoint) toast(up.endpoint ? "Proveedor guardado." : "Proveedor eliminado.", "success");
+  if (S.uploader.endpoint === up.endpoint) toast(up.endpoint ? T("Proveedor guardado.", "Provider saved.") : T("Proveedor eliminado.", "Provider removed."), "success");
 });
 $("#tokenSave").addEventListener("click", async () => {
   try {
     tokenSet = await invoke("set_upload_token", { token: $("#tokenInput").value });
     $("#tokenInput").value = "";
-    toast(tokenSet ? "Token guardado de forma segura." : "Token borrado.", "success");
+    toast(tokenSet ? T("Token guardado de forma segura.", "Token saved securely.") : T("Token borrado.", "Token deleted."), "success");
   } catch (e) { fail(e); }
   renderSettings();
 });
 
 async function checkFfmpeg() {
-  FF = { ok: false, error: "Comprobando…" };
+  FF = { ok: false, error: T("Comprobando…", "Checking…") };
   renderHome(); renderSettings();
   FF = await invoke("refresh_ffmpeg");
   renderHome(); renderSettings();
   if (FF.ok) refreshPreview();
 }
+let installing = false;
+async function installFfmpeg() {
+  if (installing) return;
+  installing = true;
+  renderHome(); renderSettings();
+  toast(T("Instalando FFmpeg. Son unos 200 MB y puede tardar unos minutos.", "Installing FFmpeg. It's about 200 MB and may take a few minutes."));
+  try { FF = await invoke("install_ffmpeg"); if (FF.ok) toast(T("FFmpeg instalado. Ya puedes grabar.", "FFmpeg installed. You can record now."), "success"); } catch (e) { fail(e); }
+  installing = false;
+  renderHome(); renderSettings();
+  if (FF?.ok) refreshPreview();
+}
+$("#ffInstall").addEventListener("click", installFfmpeg);
+
+/* ---------------- idioma y versiones ---------------- */
+$("#language").addEventListener("change", async (e) => {
+  await saveSettings({ language: e.target.value });
+  syncLang((await invoke("get_state")).lang);
+});
+/** `quiet`: al abrir, solo se dice algo si hay una versión nueva. */
+async function checkUpdate(quiet) {
+  try {
+    const v = await invoke("check_update");
+    if (v) toast(T(`Hay una versión nueva: ClipThat ${v}.`, `There's a new version: ClipThat ${v}.`), "info", [[T("Actualizar ahora", "Update now"), installUpdate]], true);
+    else if (!quiet) toast(T("Ya tienes la última versión.", "You already have the latest version."), "success");
+  } catch (e) { if (!quiet) fail(e); }
+}
+async function installUpdate() {
+  toast(T("Descargando la actualización. ClipThat se cerrará para instalarla.", "Downloading the update. ClipThat will close to install it."), "info", [], true);
+  try { await invoke("install_update"); } catch (e) { fail(e); }
+}
+$("#updateCheck").addEventListener("click", () => checkUpdate(false));
+
 async function pickFfmpeg() {
   const p = await invoke("pick_ffmpeg");
   if (p) { await saveSettings({ ffmpeg_path: p }); checkFfmpeg(); }
@@ -843,7 +891,7 @@ const MODS = ["Control", "Alt", "Shift", "Meta"];
 function listenKey(btn, save) {
   if (listening) return;
   listening = true;
-  btn.textContent = "Pulsa la combinación… (Esc cancela)";
+  btn.textContent = T("Pulsa la combinación… (Esc cancela)", "Press the shortcut… (Esc cancels)");
   const onKey = async (e) => {
     e.preventDefault();
     if (MODS.includes(e.key)) return;
@@ -852,7 +900,7 @@ function listenKey(btn, save) {
     const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Super"].filter(Boolean);
     const isF = /^F\d{1,2}$/.test(e.code);
     if (e.key === "Escape") return renderSettings();
-    if (!mods.length && !isF) { renderSettings(); return toast("Usa al menos Ctrl, Alt o Shift con la tecla, o una tecla de función (F1–F12), para no chocar con los controles del juego.", "error"); }
+    if (!mods.length && !isF) { renderSettings(); return toast(T("Usa al menos Ctrl, Alt o Shift con la tecla, o una tecla de función (F1–F12), para no chocar con los controles del juego.", "Use at least Ctrl, Alt or Shift with the key, or a function key (F1–F12), so it doesn't clash with the game controls."), "error"); }
     await save([...mods, e.code.replace(/^Key/, "").replace(/^Digit/, "")].join("+"));
     renderSettings();
   };
@@ -874,11 +922,14 @@ async function poll() {
 
 (async function init() {
   const st = await invoke("get_state");
-  S = st.settings; ST = st.status; tokenSet = st.upload_token;
-  FF = st.ffmpeg.ok || st.ffmpeg.error !== "Buscando FFmpeg…" ? st.ffmpeg : null;
+  if (syncLang(st.lang)) return; // se recarga en el otro idioma
+  S = st.settings; ST = st.status; tokenSet = st.upload_token; version = st.version;
+  FF = st.ffmpeg.ok || !/^(Buscando|Looking for) FFmpeg/.test(st.ffmpeg.error) ? st.ffmpeg : null;
   renderHome();
   await loadSources();
   refreshPreview();
   poll();
   setInterval(refreshPreview, 5000);
+  st.notes.forEach((n) => toast(n, "error", [], true));
+  if (S.check_updates) checkUpdate(true);
 })();

@@ -1,6 +1,8 @@
 //! Biblioteca: lista de clips y capturas de la carpeta de salida, datos propios (juego, favorito, marcas),
 //! miniaturas en caché, límite de espacio y operaciones de archivo.
+use crate::t;
 use crate::ffmpeg::{Ffmpeg, Probe};
+use crate::store;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -32,9 +34,14 @@ pub struct MetaStore {
 }
 
 impl MetaStore {
-    pub fn load(path: PathBuf) -> Self {
-        let map = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        Self { path, map: Mutex::new(map) }
+    /// Los datos guardados y `true` si se perdieron (archivo dañado y sin copia).
+    pub fn load(path: PathBuf) -> (Self, bool) {
+        let (map, lost) = match store::load(&path) {
+            store::Found::Ok(m) => (m.unwrap_or_default(), false),
+            store::Found::Recovered(m) => (m, false),
+            store::Found::Lost => (HashMap::new(), true),
+        };
+        (Self { path, map: Mutex::new(map) }, lost)
     }
     fn key(p: &Path) -> String {
         let s = p.to_string_lossy().to_lowercase();
@@ -47,7 +54,7 @@ impl MetaStore {
         let mut map = self.map.lock().unwrap();
         map.insert(Self::key(p), m);
         let text = serde_json::to_string_pretty(&*map).map_err(|e| e.to_string())?;
-        std::fs::write(&self.path, text).map_err(|e| format!("No se pudieron guardar los datos del clip: {e}"))
+        store::save(&self.path, &text)
     }
 }
 
@@ -153,26 +160,26 @@ pub fn list(dir: &Path, cache: &Path, ff: Option<&Ffmpeg>, meta_store: &MetaStor
 
 /// Comprueba que la ruta que llega de la interfaz es un clip de la biblioteca y no otro archivo.
 pub fn ensure_in_library(dir: &Path, path: &Path) -> Result<PathBuf, String> {
-    let p = path.canonicalize().map_err(|_| "El clip ya no existe.".to_string())?;
-    let d = dir.canonicalize().map_err(|_| "La carpeta de clips no existe.".to_string())?;
+    let p = path.canonicalize().map_err(|_| t!("El clip ya no existe.", "The clip no longer exists."))?;
+    let d = dir.canonicalize().map_err(|_| t!("La carpeta de clips no existe.", "The clips folder doesn't exist."))?;
     let ext_ok = p.extension().map(|e| EXTS.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false);
     if p.parent() == Some(d.as_path()) && ext_ok {
         Ok(p)
     } else {
-        Err("Ese archivo no pertenece a la biblioteca.".into())
+        Err(t!("Ese archivo no pertenece a la biblioteca.", "That file isn't in the library."))
     }
 }
 
 pub fn valid_name(name: &str) -> Result<String, String> {
     let n = name.trim().trim_end_matches('.');
     if n.is_empty() {
-        return Err("Escribe un nombre.".into());
+        return Err(t!("Escribe un nombre.", "Enter a name."));
     }
     if n.chars().any(|c| "<>:\"/\\|?*".contains(c) || c.is_control()) {
-        return Err("El nombre no puede contener < > : \" / \\ | ? *".into());
+        return Err(t!("El nombre no puede contener < > : \" / \\ | ? *", "The name can't contain < > : \" / \\ | ? *"));
     }
     if n.len() > 180 {
-        return Err("El nombre es demasiado largo.".into());
+        return Err(t!("El nombre es demasiado largo.", "The name is too long."));
     }
     Ok(n.to_string())
 }
@@ -183,9 +190,9 @@ pub fn rename(dir: &Path, path: &Path, new_name: &str) -> Result<PathBuf, String
     let ext = p.extension().unwrap_or_default().to_string_lossy().into_owned();
     let to = p.with_file_name(format!("{name}.{ext}"));
     if to.exists() {
-        return Err("Ya hay un clip con ese nombre.".into());
+        return Err(t!("Ya hay un clip con ese nombre.", "There's already a clip with that name."));
     }
-    std::fs::rename(&p, &to).map_err(|e| format!("No se pudo renombrar: {e}"))?;
+    std::fs::rename(&p, &to).map_err(|e| t!("No se pudo renombrar: {e}", "Couldn't rename it: {e}"))?;
     Ok(to)
 }
 
@@ -204,7 +211,16 @@ pub fn delete(dir: &Path, path: &Path) -> Result<(), String> {
         ..Default::default()
     };
     let r = unsafe { SHFileOperationW(&mut op) };
-    if r == 0 && !op.fAnyOperationsAborted.as_bool() { Ok(()) } else { Err(format!("Windows no pudo mover el clip a la papelera (código {r}).")) }
+    if r == 0 && !op.fAnyOperationsAborted.as_bool() { Ok(()) } else { Err(t!("Windows no pudo mover el clip a la papelera (código {r}).", "Windows couldn't move the clip to the Recycle Bin (code {r}).")) }
+}
+
+/// Bytes libres en el disco de `dir`.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let w: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(windows::core::PCWSTR(w.as_ptr()), Some(&mut free), None, None) }.ok()?;
+    Some(free)
 }
 
 /// Ruta libre con el nombre dado (añade " (2)", " (3)"... si existe). Sin extensión.
@@ -241,7 +257,7 @@ mod tests {
     fn cleanup_spares_favorites_images_and_foreign_files() {
         let file = std::env::temp_dir().join("clipthat_test_meta.json");
         let _ = std::fs::remove_file(&file);
-        let meta = MetaStore::load(file.clone());
+        let (meta, _) = MetaStore::load(file.clone());
         let gb = 1u64 << 30;
         let clip = |name: &str, modified: u64, favorite: bool| Clip {
             path: PathBuf::from(format!("C:\\v\\{name}.mp4")), name: name.into(), size: gb, modified, duration: 1.0, thumb: None,
@@ -255,7 +271,7 @@ mod tests {
         assert_eq!(names(1.0, Some(&clips[5].path)), ["ClipThat b", "Mi jugada"]);
         // La ruta larga de Windows y las mayúsculas apuntan al mismo clip, también tras recargar.
         meta.set(Path::new(r"\\?\C:\V\Uno.mp4"), Meta { favorite: true, ..Meta::default() }).unwrap();
-        assert!(MetaStore::load(file).get(Path::new(r"c:\v\uno.mp4")).unwrap().favorite);
+        assert!(MetaStore::load(file).0.get(Path::new(r"c:\v\uno.mp4")).unwrap().favorite);
     }
 
     #[test]

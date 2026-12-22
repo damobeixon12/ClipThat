@@ -2,8 +2,9 @@
 //! o porque el usuario lo añadió a la lista.
 use crate::settings::Game;
 use std::path::{Path, PathBuf};
-use windows::core::PWSTR;
+use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, WAIT_TIMEOUT};
+use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
 
@@ -15,8 +16,17 @@ pub struct Found {
 }
 
 /// Carpetas donde las tiendas instalan juegos; lo siguiente en la ruta es la carpeta del juego.
-const STORES: [&str; 8] =
-    ["\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\", "\\gog galaxy\\games\\", "\\gog games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\"];
+const STORES: [&str; 13] =
+    ["\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\", "\\gog galaxy\\games\\", "\\gog games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\",
+     "\\rockstar games\\", "\\amazon games\\library\\", "\\itch\\apps\\", "\\hoyoplay\\games\\", "\\battlestate games\\"];
+/// Juegos que se instalan en cualquier carpeta (los de Battle.net, sobre todo).
+const KNOWN: [(&str, &str); 14] = [
+    ("overwatch.exe", "Overwatch 2"), ("wow.exe", "World of Warcraft"), ("wowclassic.exe", "World of Warcraft Classic"),
+    ("diablo iv.exe", "Diablo IV"), ("diablo iii64.exe", "Diablo III"), ("d2r.exe", "Diablo II: Resurrected"),
+    ("hearthstone.exe", "Hearthstone"), ("sc2_x64.exe", "StarCraft II"), ("warcraft iii.exe", "Warcraft III"),
+    ("heroesofthestorm_x64.exe", "Heroes of the Storm"), ("cod.exe", "Call of Duty"),
+    ("osu!.exe", "osu!"), ("genshinimpact.exe", "Genshin Impact"), ("escapefromtarkov.exe", "Escape from Tarkov"),
+];
 /// Programas que viven en esas carpetas y no son juegos.
 const NOT_GAMES: [&str; 12] =
     ["launcher", "crash", "setup", "unins", "webhelper", "wallpaper", "riotclient", "easyanticheat", "overlay", "blender", "robloxstudio", "redist"];
@@ -55,12 +65,56 @@ pub fn recognize(path: &str, title: &str) -> Option<String> {
     if exe == "minecraft.windows.exe" {
         return Some("Minecraft".into());
     }
+    if let Some((_, name)) = KNOWN.iter().find(|(e, _)| *e == exe) {
+        return Some(name.to_string());
+    }
     let at = STORES.iter().find_map(|s| p.find(s).map(|i| i + s.len()))?;
     let folder = path.get(at..)?.split('\\').next().unwrap_or("");
+    Some(tidy_title(title).unwrap_or_else(|| folder.to_string()))
+}
+
+fn tidy_title(title: &str) -> Option<String> {
     // «Rocket League (64-bit, DX11, Cooked)» → «Rocket League»
     let title = title.split(" (").next().unwrap_or("").trim();
-    let name = if title.is_empty() || title.len() > 50 { folder } else { title };
-    Some(name.to_string())
+    (!title.is_empty() && title.len() <= 50).then(|| title.to_string())
+}
+
+/// Los programas que Windows (la barra de juegos) ya tiene por juegos. Cubre los que no vienen de una tienda conocida.
+fn windows_says_game(path: &str) -> bool {
+    const CHILDREN: PCWSTR = w!("System\\GameConfigStore\\Children");
+    unsafe {
+        let mut root = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, CHILDREN, None, KEY_READ, &mut root).is_err() {
+            return false;
+        }
+        let (mut i, mut found) = (0, false);
+        loop {
+            let mut name = [0u16; 256];
+            let mut n = name.len() as u32;
+            if RegEnumKeyExW(root, i, Some(PWSTR(name.as_mut_ptr())), &mut n, None, None, None, None).is_err() {
+                break;
+            }
+            let mut exe = [0u16; 1024];
+            let mut bytes = size_of_val(&exe) as u32;
+            if RegGetValueW(root, PCWSTR(name.as_ptr()), w!("MatchedExeFullPath"), RRF_RT_REG_SZ, None, Some(exe.as_mut_ptr() as *mut _), Some(&mut bytes)).is_ok() {
+                let len = exe.iter().position(|&c| c == 0).unwrap_or(0);
+                found = String::from_utf16_lossy(&exe[..len]).eq_ignore_ascii_case(path);
+                if found {
+                    break;
+                }
+            }
+            i += 1;
+        }
+        let _ = RegCloseKey(root);
+        found
+    }
+}
+
+/// `recognize` y, si no basta, lo que diga Windows.
+fn identify(path: &str, title: &str) -> Option<String> {
+    let exe = path.rsplit('\\').next().unwrap_or("").to_lowercase();
+    let skip = exe.starts_with("java") || NOT_GAMES.iter().any(|n| exe.contains(n));
+    recognize(path, title).or_else(|| (!skip && windows_says_game(path)).then(|| tidy_title(title).unwrap_or_else(|| exe.trim_end_matches(".exe").to_string())))
 }
 
 /// El juego en primer plano, si lo hay y no está desactivado en la lista.
@@ -77,7 +131,7 @@ pub fn detect(games: &[Game]) -> Option<Found> {
     let n = unsafe { GetWindowTextW(hwnd, &mut buf) }.max(0) as usize;
     let title = String::from_utf16_lossy(&buf[..n]);
     let exe = file_name(&path);
-    let auto = recognize(&path.to_string_lossy(), &title);
+    let auto = identify(&path.to_string_lossy(), &title);
     let name = match games.iter().find(|g| g.exe == exe) {
         Some(g) if !g.enabled => return None,
         Some(_) if exe.starts_with("java") && auto.is_none() => return None, // otra app Java, no Minecraft
@@ -111,6 +165,9 @@ mod tests {
         assert_eq!(r(r"C:\x\RobloxStudioBeta.exe", "Roblox Studio"), None);
         assert_eq!(r(r"C:\java\bin\javaw.exe", "Minecraft 1.21"), Some("Minecraft".into()));
         assert_eq!(r(r"C:\java\bin\javaw.exe", "Otra app"), None);
+        assert_eq!(r(r"C:\Program Files (x86)\Overwatch\_retail_\Overwatch.exe", "Overwatch"), Some("Overwatch 2".into()));
+        assert_eq!(r(r"D:\Juegos\World of Warcraft\_retail_\Wow.exe", "World of Warcraft"), Some("World of Warcraft".into()));
+        assert_eq!(r(r"C:\Program Files\Rockstar Games\Grand Theft Auto V\GTA5.exe", ""), Some("Grand Theft Auto V".into()));
         assert_eq!(r(r"C:\Windows\notepad.exe", "Bloc de notas"), None);
     }
 }

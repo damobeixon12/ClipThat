@@ -1,10 +1,13 @@
 //! Localiza FFmpeg/FFprobe y comprueba qué puede hacer en este equipo.
+use crate::t;
 use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Guardar o comprimir no debe quitarle CPU al juego.
+const BELOW_NORMAL_PRIORITY: u32 = 0x4000;
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Ffmpeg {
@@ -13,16 +16,20 @@ pub struct Ffmpeg {
     pub version: String,
     /// Desktop Duplication (ddagrab): captura de monitor por GPU, sirve para juegos a pantalla completa.
     pub has_ddagrab: bool,
+    /// Captura de una sola ventana por GPU (FFmpeg 8.1 o posterior).
+    pub has_gfxcapture: bool,
     /// Codificador H.264 usado para el búfer en vivo (por GPU si funciona).
     pub live_encoder: String,
+    /// Codificador H.265 por GPU, si funciona.
+    pub hevc_encoder: Option<String>,
     pub has_x265: bool,
     pub has_vp9: bool,
 }
 
-/// Command sin ventana de consola.
+/// Command sin ventana de consola y a prioridad baja.
 pub fn command(exe: &Path) -> Command {
     let mut c = Command::new(exe);
-    c.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null());
+    c.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY).stdin(Stdio::null());
     c
 }
 
@@ -59,20 +66,54 @@ fn candidates(custom: &str) -> Vec<PathBuf> {
     v
 }
 
+/// Ata un proceso a la vida de ClipThat: si la app se cierra a la fuerza, Windows lo termina también.
+/// Sin esto, la captura seguiría grabando la pantalla sin fin.
+pub fn die_with_app(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::*;
+    static JOB: std::sync::OnceLock<Option<isize>> = std::sync::OnceLock::new();
+    unsafe {
+        let job = JOB.get_or_init(|| {
+            let job = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _, size_of_val(&info) as u32).ok()?;
+            Some(job.0 as isize)
+        });
+        if let Some(job) = job {
+            let _ = AssignProcessToJobObject(HANDLE(*job as *mut _), HANDLE(child.as_raw_handle()));
+        }
+    }
+}
+
+pub fn install() -> Result<(), String> {
+    let out = command(Path::new("winget"))
+        .args(["install", "--id", "Gyan.FFmpeg", "--exact", "--source", "winget", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"])
+        .output()
+        .map_err(|_| t!("Este Windows no tiene winget. Descarga FFmpeg de gyan.dev y elige ffmpeg.exe en Ajustes.", "This Windows doesn't have winget. Download FFmpeg from gyan.dev and choose ffmpeg.exe in Settings."))?;
+    // winget también da error si ya estaba instalado: lo que cuenta es encontrarlo.
+    if out.status.success() || candidates("").iter().any(|p| p.is_absolute() && p.is_file()) {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    Err(t!("No se pudo instalar FFmpeg: {}", "Couldn't install FFmpeg: {}", tail(&text, 2)))
+}
+
 pub fn locate(custom: &str) -> Result<Ffmpeg, String> {
     let ffmpeg = candidates(custom)
         .into_iter()
         .find(|p| run_ok(p, &["-hide_banner", "-version"]).is_some())
         .ok_or_else(|| {
-            "No se encontró FFmpeg. Instálalo (por ejemplo: winget install Gyan.FFmpeg) y reinicia ClipThat, \
-             o indica la ruta de ffmpeg.exe en Ajustes › Sistema."
-                .to_string()
+            t!("No se encontró FFmpeg, el programa que ClipThat usa para grabar. Instálalo con el botón, o indica dónde está ffmpeg.exe en Ajustes › Sistema.",
+               "FFmpeg, the program ClipThat uses to record, wasn't found. Install it with the button, or say where ffmpeg.exe is in Settings › System.")
         })?;
     let ffprobe = ffmpeg.with_file_name("ffprobe.exe");
     let ffprobe = if ffprobe.is_file() { ffprobe } else { PathBuf::from("ffprobe.exe") };
     if run_ok(&ffprobe, &["-version"]).is_none() {
-        return Err(format!(
+        return Err(t!(
             "Se encontró FFmpeg en {} pero falta ffprobe.exe a su lado. Usa una compilación completa de FFmpeg.",
+            "FFmpeg was found in {} but ffprobe.exe isn't next to it. Use a full FFmpeg build.",
             ffmpeg.display()
         ));
     }
@@ -84,13 +125,12 @@ pub fn locate(custom: &str) -> Result<Ffmpeg, String> {
     let encoders = run_ok(&ffmpeg, &["-hide_banner", "-encoders"]).unwrap_or_default();
     let has = |name: &str| encoders.split_whitespace().any(|w| w == name);
     if !has("libx264") {
-        return Err("Esta compilación de FFmpeg no incluye libx264. Instala una compilación completa (por ejemplo la de gyan.dev).".into());
+        return Err(t!("Esta compilación de FFmpeg no incluye libx264. Instala una compilación completa (por ejemplo la de gyan.dev).", "This FFmpeg build doesn't include libx264. Install a full build (for example the one from gyan.dev)."));
     }
 
     // Un codificador por GPU puede aparecer en la lista y aun así fallar (sin GPU o driver): se prueba de verdad.
-    let live_encoder = ["h264_nvenc", "h264_amf", "h264_qsv"]
-        .into_iter()
-        .find(|e| {
+    let works = |names: [&str; 3]| {
+        names.into_iter().map(String::from).find(|e| {
             has(e)
                 && run_ok(
                     &ffmpeg,
@@ -99,17 +139,20 @@ pub fn locate(custom: &str) -> Result<Ffmpeg, String> {
                 )
                 .is_some()
         })
-        .unwrap_or("libx264")
-        .to_string();
+    };
+    let live_encoder = works(["h264_nvenc", "h264_amf", "h264_qsv"]).unwrap_or_else(|| "libx264".into());
+    let hevc_encoder = works(["hevc_nvenc", "hevc_amf", "hevc_qsv"]);
 
     Ok(Ffmpeg {
         has_ddagrab: filters.split_whitespace().any(|w| w == "ddagrab"),
+        has_gfxcapture: filters.split_whitespace().any(|w| w == "gfxcapture"),
         has_x265: has("libx265"),
         has_vp9: has("libvpx-vp9"),
         ffmpeg,
         ffprobe,
         version,
         live_encoder,
+        hevc_encoder,
     })
 }
 
@@ -129,13 +172,13 @@ impl Ffmpeg {
             .args(["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate", "-of", "json"])
             .arg(file)
             .output()
-            .map_err(|e| format!("No se pudo ejecutar ffprobe: {e}"))?;
+            .map_err(|e| t!("No se pudo ejecutar ffprobe: {e}", "Couldn't run ffprobe: {e}"))?;
         if !out.status.success() {
-            return Err(format!("ffprobe no pudo leer {}: {}", file.display(), String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(t!("ffprobe no pudo leer {}: {}", "ffprobe couldn't read {}: {}", file.display(), String::from_utf8_lossy(&out.stderr).trim()));
         }
-        let j: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("Respuesta inesperada de ffprobe: {e}"))?;
+        let j: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| t!("Respuesta inesperada de ffprobe: {e}", "Unexpected answer from ffprobe: {e}"))?;
         let streams = j["streams"].as_array().cloned().unwrap_or_default();
-        let video = streams.iter().find(|s| s["codec_type"] == "video").ok_or_else(|| format!("{} no tiene vídeo.", file.display()))?;
+        let video = streams.iter().find(|s| s["codec_type"] == "video").ok_or_else(|| t!("{} no tiene vídeo.", "{} has no video.", file.display()))?;
         let fps = match video["avg_frame_rate"].as_str().unwrap_or("").split_once('/') {
             Some((n, d)) => n.parse::<f64>().unwrap_or(0.0) / d.parse::<f64>().unwrap_or(1.0).max(1.0),
             None => 0.0,
@@ -156,11 +199,11 @@ impl Ffmpeg {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .output()
-            .map_err(|e| format!("No se pudo ejecutar FFmpeg: {e}"))?;
+            .map_err(|e| t!("No se pudo ejecutar FFmpeg: {e}", "Couldn't run FFmpeg: {e}"))?;
         if out.status.success() {
             Ok(())
         } else {
-            Err(format!("FFmpeg falló: {}", tail(&String::from_utf8_lossy(&out.stderr), 6)))
+            Err(t!("FFmpeg falló: {}", "FFmpeg failed: {}", tail(&String::from_utf8_lossy(&out.stderr), 6)))
         }
     }
 }

@@ -1,4 +1,5 @@
 //! Ajustes persistentes (JSON en la carpeta de configuración de la app).
+use crate::store;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,11 +13,17 @@ pub struct Source {
     pub monitor: u32,
     /// Título exacto de la ventana (window / game).
     pub window_title: String,
+    /// Ventana del juego detectado; manda sobre el título. No se guarda: cambia cada vez.
+    #[serde(skip)]
+    pub hwnd: isize,
+    /// Con un juego, grabar toda su pantalla en vez de solo la ventana. Sale de `Settings::game_window_only`.
+    #[serde(skip)]
+    pub whole_screen: bool,
 }
 
 impl Default for Source {
     fn default() -> Self {
-        Self { kind: "monitor".into(), monitor: 0, window_title: String::new() }
+        Self { kind: "monitor".into(), monitor: 0, window_title: String::new(), hwnd: 0, whole_screen: false }
     }
 }
 
@@ -151,9 +158,14 @@ pub struct Settings {
     pub mic: AudioSource,
     pub discord_limit_mb: f64,
     pub uploader: Uploader,
-    /// Al guardar: si cabe en Discord copia el archivo; si no, lo sube y copia el enlace.
+    /// Al guardar: si cabe en Discord copia el archivo; si no, lo sube (enlace público) y copia el enlace.
     pub auto_share: bool,
-    pub settings_version: u32,
+    /// "es" | "en"; vacío = el de Windows.
+    pub language: String,
+    /// De un juego, grabar solo su ventana: lo demás que haya en la pantalla no sale.
+    pub game_window_only: bool,
+    /// Buscar versiones nuevas al abrir.
+    pub check_updates: bool,
     pub hotkeys: BTreeMap<String, String>,
     /// Segundos que se siguen grabando tras pulsar la tecla de guardar.
     pub post_seconds: u32,
@@ -191,8 +203,10 @@ impl Default for Settings {
             mic: AudioSource { muted: true, ..AudioSource::default() },
             discord_limit_mb: 10.0,
             uploader: Uploader::catbox(),
-            auto_share: true,
-            settings_version: 1,
+            auto_share: false,
+            language: String::new(),
+            game_window_only: true,
+            check_updates: true,
             hotkeys: default_hotkeys(),
             post_seconds: 0,
             separate_tracks: true,
@@ -210,32 +224,22 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn load(path: &Path, default_output: PathBuf) -> Self {
-        let mut s: Settings = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+    /// Los ajustes guardados y, si el archivo estaba dañado, `true`.
+    pub fn load(path: &Path, default_output: PathBuf) -> (Self, bool) {
+        let (mut s, damaged) = match store::load::<Settings>(path) {
+            store::Found::Ok(s) => (s.unwrap_or_default(), false),
+            store::Found::Recovered(s) => (s, true),
+            store::Found::Lost => (Settings::default(), true),
+        };
         if s.output_dir.trim().is_empty() {
             s.output_dir = default_output.to_string_lossy().into_owned();
         }
-        // v0 → v1: proveedor gratuito y compartir automático por defecto, salvo si ya había uno configurado.
-        if s.settings_version < 1 {
-            if !s.uploader.is_configured() {
-                s.uploader = Uploader::catbox();
-            }
-            s.auto_share = true;
-            s.settings_version = 1;
-        }
         s.sanitize();
-        s
+        (s, damaged)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, text).map_err(|e| format!("No se pudieron guardar los ajustes: {e}"))
+        store::save(path, &serde_json::to_string_pretty(self).map_err(|e| e.to_string())?)
     }
 
     /// Valores dentro de rangos razonables, venga lo que venga del JSON o de la UI.
@@ -247,6 +251,9 @@ impl Settings {
         }
         if !["high", "medium", "low"].contains(&self.quality.as_str()) {
             self.quality = "medium".into();
+        }
+        if !["", "es", "en"].contains(&self.language.as_str()) {
+            self.language.clear();
         }
         self.target_mb = self.target_mb.clamp(0.0, 100_000.0);
         self.discord_limit_mb = self.discord_limit_mb.clamp(1.0, 100_000.0);
@@ -300,13 +307,24 @@ impl Settings {
         self.save_lengths().chain([self.buffer_seconds]).max().unwrap_or(30) + self.post_seconds
     }
 
+    /// La captura ya tiene el formato final: el clip se guarda copiándola, sin recomprimir.
+    pub fn instant_save(&self) -> bool {
+        self.format == "mp4_h264" && self.target_mb == 0.0
+    }
+
+    /// Calidad de la captura: la final si no se va a recomprimir; si se va a recomprimir, la mejor.
+    pub fn live_quality(&self) -> &str {
+        if self.instant_save() { &self.quality } else { "high" }
+    }
+
     /// Lo que obliga a reiniciar la captura en curso si cambia.
     /// (Las apps que suenan no están aquí: se cambian en vivo.)
-    pub fn capture_key(&self) -> (Source, u32, u32, String, String, String) {
+    pub fn capture_key(&self) -> (Source, u32, u32, String, String, String, String) {
         (
             self.source.clone(),
             self.resolution,
             self.fps,
+            self.live_quality().to_string(),
             self.ffmpeg_path.clone(),
             self.system_audio.device.clone(),
             self.mic.device.clone(),
@@ -325,6 +343,15 @@ mod tests {
         assert_eq!(s.for_game("otro.exe").fps, 60);
         s.games[0].custom = false;
         assert_eq!(s.for_game("g.exe").fps, 60);
+    }
+
+    #[test]
+    fn sharing_is_opt_in_and_live_quality_follows_the_format() {
+        let mut s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!s.auto_share);
+        assert_eq!((s.instant_save(), s.live_quality()), (true, "medium"));
+        s.target_mb = 10.0; // se recomprimirá: la captura, a la mejor calidad
+        assert_eq!((s.instant_save(), s.live_quality()), (false, "high"));
     }
 
     #[test]
