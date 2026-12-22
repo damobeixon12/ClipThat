@@ -129,7 +129,7 @@ function renderHome() {
   }
 
   let title, sub;
-  if (rec) { title = T("Grabando clip", "Recording clip"); sub = T("Pulsa «Detener y guardar» cuando acabes. El clip se comprime y aparece en la Biblioteca.", "Press \"Stop and save\" when you're done. The clip will appear in your Library."); }
+  if (rec) { title = T("Grabando clip", "Recording clip"); sub = T("Pulsa «Detener y guardar» cuando acabes. El clip aparecerá en la Biblioteca.", "Press \"Stop and save\" when you're done. The clip will appear in your Library."); }
   else if (running) { title = T("Grabando en segundo plano", "Recording in the background"); sub = T(`Pulsa ${S.hotkey} en cualquier momento, también dentro del juego, para guardar los últimos ${fmtSecs(bufSecs())}${S.post_seconds ? ` y los ${S.post_seconds} s siguientes` : ""}.`, `Press ${S.hotkey} at any time, even inside the game, to save the last ${fmtSecs(bufSecs())}${S.post_seconds ? ` and the next ${S.post_seconds} s` : ""}.`); }
   else if (ST?.error) { title = ST.buffer_on ? T("Esperando para grabar", "Waiting to record") : T("La captura se detuvo", "The capture stopped"); sub = ST.error; }
   else { title = T("Grabación en pausa", "Recording paused"); sub = T(`Activa la grabación en segundo plano para poder guardar los últimos ${fmtSecs(bufSecs())} con ${S.hotkey}.`, `Turn on background recording to save the last ${fmtSecs(bufSecs())} with ${S.hotkey}.`); }
@@ -139,8 +139,10 @@ function renderHome() {
 
   const save = $("#btnSave");
   save.replaceChildren(T(`Guardar últimos ${fmtSecs(bufSecs())}`, `Save last ${fmtSecs(bufSecs())}`), h("kbd", {}, S.hotkey));
-  save.disabled = !running || !ffOk;
-  save.title = running ? "" : T("Activa la grabación en segundo plano primero", "Turn on background recording first");
+  // Con el juego minimizado la captura se pausa, pero lo grabado sigue ahí.
+  const canSave = running || !!ST?.buffer_on;
+  save.disabled = !canSave || !ffOk;
+  save.title = canSave ? "" : T("Activa la grabación en segundo plano primero", "Turn on background recording first");
   const recBtn = $("#btnRecord");
   recBtn.textContent = rec ? T("Detener y guardar", "Stop and save") : T("Grabar clip", "Record clip");
   recBtn.classList.toggle("active", rec);
